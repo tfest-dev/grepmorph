@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Build a deterministic PE32 and retain the map separately as a test oracle.
 set -eu
 out=${1:-build/lantern}

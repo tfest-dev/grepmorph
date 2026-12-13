@@ -97,4 +97,10 @@ rules, limits and platform caveats.
 Luigi Auriemma's [mygrep](https://aluigi.altervista.org/) inspired the idea of
 trying several representations in one search. Grepmorph is a fresh implementation.
 
-This project is licensed under the terms of the MIT license.
+I also took inspiration from Luigi's Bynaryo, FindXOR and Signsrch. No code,
+executables or signature database from those tools are bundled here.
+
+Copyright (c) 2026 Thomas Festorazzi. Grepmorph is free software under the
+[GNU GPL version 3](LICENSE) or, at your option, any later version
+(`GPL-3.0-or-later`), without warranty. Earlier MIT releases keep their
+[original terms](LICENSE-MIT). See [licensing and provenance](docs/licensing.md).

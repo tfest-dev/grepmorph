@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 #ifndef GREPMORPH_FILE_SEARCH_H
 #define GREPMORPH_FILE_SEARCH_H
 

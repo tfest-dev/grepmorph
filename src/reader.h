@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 #ifndef GREPMORPH_READER_H
 #define GREPMORPH_READER_H
 

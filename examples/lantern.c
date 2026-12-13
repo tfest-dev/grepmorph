@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Freestanding static-analysis fixture. No system calls or C runtime. */
 const char message[] = "Lantern colour unavailable";
 const char spare[] = "Unused shade sample";

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 // Bounded static evidence for one coordinate in a PE32 image.
 //@category Grepmorph
 import java.nio.file.Files;
