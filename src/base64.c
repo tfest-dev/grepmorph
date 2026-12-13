@@ -207,7 +207,8 @@ gm_scan_status gm_search_encoded(
 ) {
     if(match_count != NULL) *match_count = 0;
     if((alphabet != GM_STANDARD && alphabet != GM_URL && alphabet != GM_EITHER) ||
-       (options && options->gap) || stream == NULL || patterns == NULL || pattern_count == 0 ||
+       (options && (options->gap || options->transform.op)) ||
+       stream == NULL || patterns == NULL || pattern_count == 0 ||
        chunk_size == 0 || match_count == NULL) return GM_SCAN_INVALID_ARGUMENT;
     for(size_t i = 0; i < pattern_count; ++i) {
         if(patterns[i].bytes == NULL || patterns[i].length == 0 ||

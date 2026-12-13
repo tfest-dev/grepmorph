@@ -61,6 +61,7 @@ typedef struct {
     size_t length;
     gm_morph morph;
     const uint8_t *observed; /* Borrowed only during the sink call. */
+    size_t pattern_index; /* Position in the supplied pattern array. */
 } gm_match;
 
 typedef void (*gm_match_sink)(const gm_match *match, void *context);

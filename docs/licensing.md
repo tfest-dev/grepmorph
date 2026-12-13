@@ -32,4 +32,5 @@ covers the permissive MIT (Expat) terms and the later-version option.
 GPL-2.0-or-later permits choosing v3. GPL-2.0-only would require separate
 permission to combine with v3. No reliance is placed on ambiguous grants.
 
-[Ghidra](trace.md) remains a separately installed optional tool with its own terms.
+[Ghidra](https://github.com/NationalSecurityAgency/ghidra/blob/master/LICENSE)
+remains a separately installed optional tool with its own terms.

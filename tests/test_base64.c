@@ -248,6 +248,10 @@ static void invalid_arguments(void) {
     gm_pattern pattern = {(const uint8_t *)"a", 1, GM_MORPH_RAW, GM_COMPARE_EXACT};
     FILE *file = fixture(NULL, 0);
     uint64_t count = 99;
+    gm_scan_options options = {.transform = {GM_XOR, 1}};
+    CHECK(gm_search_encoded(file, &pattern, 1, 4, 0, NULL, NULL, &count, GM_STANDARD,
+                            &options) == GM_SCAN_INVALID_ARGUMENT && count == 0);
+    count = 99;
     CHECK(gm_search_base64_regions(NULL, &pattern, 1, 4, 0, NULL, NULL, &count) == GM_SCAN_INVALID_ARGUMENT && count == 0);
     CHECK(gm_search_base64_regions(file, NULL, 1, 4, 0, NULL, NULL, &count) == GM_SCAN_INVALID_ARGUMENT);
     CHECK(gm_search_base64_regions(file, &pattern, 0, 4, 0, NULL, NULL, &count) == GM_SCAN_INVALID_ARGUMENT);

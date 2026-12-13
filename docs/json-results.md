@@ -44,6 +44,16 @@ For `xor`, `add` and `sub`, `value` is the operand as a JSON integer from 0 to
 including intervening bytes for sparse matches. File and view coordinates
 are identical. The summary follows the ordinary search contract.
 
+### Signature matches
+
+A `--signatures` match adds the strings `signature` (unique rule name),
+`category` (`format`, `algorithm` or `data`), `provenance` (rule author's
+description of its source) and `match_hex` (complete matched bytes in
+lowercase hex). The morph is `raw`. An explicit byte operation sets the
+view and operand as above. Otherwise the view is `file`. In either case
+`source_offset` identifies a byte in the original file. Results reflect
+byte matches only. The ordinary search summary applies.
+
 ### Base64 view
 
 The encoded source span covers whole four-character quanta. It can include bytes before

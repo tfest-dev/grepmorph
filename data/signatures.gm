@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# name|category|offset|alignment|hex|provenance
+PNG|format|0|1|89504e470d0a1a0a|Grepmorph inspect PNG magic
+ELF|format|0|1|7f454c46|Grepmorph inspect ELF magic
+MZ|format|0|1|4d5a|Grepmorph inspect DOS magic and Lantern PE build prefix
+gzip-deflate|format|0|1|1f8b08|Python gzip.compress header through compression method
+XZ|format|0|1|fd377a585a00|Python lzma.compress XZ stream header magic
+ZIP-local|format|*|1|504b0304|Python zipfile.ZipFile local header marker
+CRC32-le|algorithm|*|1|00000000963007772c610eeeba510999|Reflected CRC-32 table entries 0..3 from zlib.crc32 (le)
+SHA224-256-le|algorithm|*|1|982f8a4291443771cffbc0b5a5dbb5e9|FIPS 180-4 section 4.2.2 first four fractional cube roots (le)
+CRC32-be|algorithm|*|1|0000000077073096ee0e612c990951ba|Reflected CRC-32 table entries 0..3 from zlib.crc32 (be)
+SHA224-256-be|algorithm|*|1|428a2f9871374491b5c0fbcfe9b5dba5|FIPS 180-4 section 4.2.2 first four fractional cube roots (be)

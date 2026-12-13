@@ -17,6 +17,8 @@ add_library(grepmorph_core
     src/inspect.c
     src/convert.c
     src/transform.c
+    src/input.c
+    src/signatures.c
     src/search.c
     src/file_search.c
     src/walk.c
@@ -76,6 +78,9 @@ if(GREPMORPH_ENABLE_SANITIZERS AND NOT MSVC)
 endif()
 
 install(TARGETS grepmorph RUNTIME DESTINATION bin)
+install(FILES data/signatures.gm DESTINATION share/grepmorph)
+install(FILES LICENSE LICENSE-MIT DESTINATION share/doc/grepmorph)
+install(FILES docs/licensing.md DESTINATION share/doc/grepmorph/docs)
 
 enable_testing()
 add_subdirectory(tests)

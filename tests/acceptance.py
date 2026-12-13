@@ -31,6 +31,118 @@ class Acceptance(unittest.TestCase):
         self.assertEqual(rows[-1]['exit_code'], code)
         return rows
 
+    def signatures(self):
+        database = self.file.with_suffix('.gm')
+        rules = ('--signatures', database)
+        source = r'test "clue" \ log'
+        database.write_bytes(('# comment\r\n\r\n'
+                              'fixed|format|0x10000|4|41 42|fixture\r\n'
+                              f'pair|data|*|1|4142|{source}\r\n'
+                              'triple|algorithm|*|2|414241|fixture\r\n'
+                              'tail|data|*|1|42|end').encode())
+        data = b'!' * 65534 + b'ABAB'
+        self.file.write_bytes(data)
+        *rows, end = self.records(*rules)
+        self.assertEqual([(int(r['source_offset'], 16), r['signature']) for r in rows],
+                         [(65534, 'pair'), (65534, 'triple'), (65535, 'tail'),
+                          (65536, 'fixed'), (65536, 'pair'), (65537, 'tail')])
+        self.assertTrue(end['complete'])
+        self.assertEqual(rows[0]['provenance'], source)
+        self.assertEqual(rows[1]['match_hex'], '414241')
+        self.assertEqual(rows[1]['category'], 'algorithm')
+        self.assertEqual(rows[3]['source_length'], '2')
+        self.assertIn(':data:pair:bytes=4142:provenance=' + source, self.invoke(*rules))
+        output = self.invoke('--context', '2', *rules)
+        for part in ('!![AB]AB', 'AB[AB]', 'Signature  triple (algorithm pattern)',
+                     'Provenance  ' + source, 'Stored bytes  41 42 41', '6 finding(s), complete'):
+            self.assertIn(part, output)
+        self.assertEqual(self.file.read_bytes(), data)
+        self.file.write_bytes(bytes(b ^ 0xee for b in data))
+        *transformed, end = self.records('--transform', 'xor:238', *rules)
+        self.assertEqual([r['signature'] for r in transformed], [r['signature'] for r in rows])
+        self.assertEqual(transformed[0]['view'], 'xor')
+        self.assertEqual(transformed[0]['match_hex'], '4142')
+        self.assertTrue(self.records(*rules, code=1)[0]['complete'])
+
+        database.write_bytes(b'even|data|*|2|4142|sample\n')
+        self.file.write_bytes(b'!AB!ABAB')
+        hit, end = self.records(*rules, '--limit', '1')
+        self.assertEqual(int(hit['source_offset'], 16), 4)
+        self.assertTrue(end['limited'])
+        self.assertFalse(end['complete'])
+        self.file.write_bytes(b'')
+        self.assertTrue(self.records(*rules, code=1)[0]['complete'])
+        folder = self.file.parent / 'tree'
+        folder.mkdir()
+        for name in ('b', 'a'):
+            (folder / name).write_bytes(b'AB')
+        a, b, end = self.records('-r', *rules, folder)
+        self.assertEqual([Path(r['path_display']).name for r in (a, b)], ['a', 'b'])
+        self.assertTrue(end['complete'])
+        self.assertFalse(self.records(*rules, folder / 'missing', code=2)[-1]['complete'])
+
+        valid = b'example|data|*|1|00|fixture'
+        for bad in [b'', b'# comments', b'TITLE\n Test', b'bad|data', valid+b'|extra',
+                    valid+b'\n'+valid, valid+b'\x1b', valid+b'\x00', valid+b'\rX',
+                    b'a b|data|*|1|ab|x', b'a|other|*|1|ab|x', b'a|data|0|0|ab|x',
+                    b'a|data|*|3|ab|x', b'a|data|1|4|ab|x', b'a|data|*|1|aa|   ',
+                    b'a|data|*|1|zz|x', b'a|data|*|1|123|x', b'a|data|*|1||x',
+                    b'a|data|18446744073709551616|1|aa|x', b'a|data|*|1|'+b'ab'*129+b'|x',
+                    b'#'*1025, b'#\n'*65537, b'\n'.join(str(i).encode()+valid for i in range(129))]:
+            database.write_bytes(bad)
+            self.assertEqual(self.invoke(*rules, code=2), '')
+        database.write_bytes(valid)
+        for extra in [('--auto',), ('--max-gap', '0'), ('--hex',), ('--convert',),
+                      ('--decode', 'base64'), ('--morph', 'raw'), rules]:
+            self.invoke(*rules, *extra, code=2)
+
+    def database(self):
+        import gzip
+        import io
+        import lzma
+        import zipfile
+        rules = ('--signatures', Path(__file__).resolve().parents[1] / 'data' / 'signatures.gm')
+        archive = io.BytesIO()
+        with zipfile.ZipFile(archive, 'w') as z:
+            z.writestr('entry', b'fixture')
+        samples = {'PNG': b'\x89PNG\r\n\x1a\n', 'MZ': b'MZ', 'ELF': b'\x7fELF',
+                   'gzip-deflate': gzip.compress(b'fixture'), 'XZ': lzma.compress(b'fixture'),
+                   'ZIP-local': archive.getvalue()}
+        for name, data in samples.items():
+            self.file.write_bytes(data)
+            hit, end = self.records(*rules)
+            self.assertEqual((hit['signature'], hit['category']), (name, 'format'))
+            self.assertTrue(data.startswith(bytes.fromhex(hit['match_hex'])))
+            if name != 'ZIP-local':
+                self.file.write_bytes(b'!' + data)
+                self.invoke(*rules, code=1)
+        # Independent bit recurrence and exact integer cube roots.
+        def crc_word(n):
+            for _ in range(8):
+                n = (n >> 1) ^ (0xedb88320 if n & 1 else 0)
+            return n
+
+        def cube_fraction(n):
+            lo, hi = 0, 1 << 34
+            while lo + 1 < hi:
+                mid = (lo + hi) // 2
+                if mid**3 <= n << 96:
+                    lo = mid
+                else:
+                    hi = mid
+            return lo % (1 << 32)
+
+        for name, words in [('CRC32', [crc_word(n) for n in range(4)]),
+                            ('SHA224-256', [cube_fraction(n) for n in (2, 3, 5, 7)])]:
+            for suffix, order in [('le', 'little'), ('be', 'big')]:
+                pattern = b''.join(n.to_bytes(4, order) for n in words)
+                self.file.write_bytes(b'.' * 65535 + pattern)
+                hit, end = self.records(*rules)
+                self.assertEqual((hit['signature'], hit['category']), (name+'-'+suffix, 'algorithm'))
+                self.assertEqual((int(hit['source_offset'], 16), hit['match_hex']), (65535, pattern.hex()))
+                self.file.write_bytes(pattern[:-1] + bytes([pattern[-1] ^ 1]))
+                self.invoke(*rules, code=1)
+
     def transforms(self):
         for op, value, inverse in [('xor', 170, lambda b: b ^ 170),
                                    ('add', 255, lambda b: (b + 1) % 256),

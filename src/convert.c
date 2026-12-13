@@ -26,7 +26,8 @@ static void show_pattern(const gm_pattern *p, bool json) {
                gm_morph_name(p->morph));
         for(size_t i = 0; i < p->length; ++i) printf("%02x", (unsigned)p->bytes[i]);
     } else {
-        printf("%s  (%zu bytes)\n  ASCII    ", gm_morph_name(p->morph), p->length);
+        printf("%s  (%zu byte%s)\n  ASCII    ", gm_morph_name(p->morph), p->length,
+               p->length == 1 ? "" : "s");
         gm_print_ascii(p->bytes, p->length);
         fputs("\n  Hex      ", stdout);
         gm_print_hex(p->bytes, p->length);

@@ -21,8 +21,8 @@ ctest --test-dir build -C Release --output-on-failure
 ```
 
 Run `./build/grepmorph` directly. With Visual Studio, look for
-`build\Release\grepmorph.exe`. To install just the command on a Unix-like
-system, use `cmake --install build --prefix "$HOME/.local"`.
+`build\Release\grepmorph.exe`. To install the command and starter rules
+on a Unix-like system, use `cmake --install build --prefix "$HOME/.local"`.
 
 ## Start with what you know
 
@@ -58,6 +58,14 @@ The file stays as it was.
 ```sh
 ./build/grepmorph --inspect --candidates xor --first 0x28 --limit 4 sample.bin
 ./build/grepmorph --transform xor:0x2a --context 8 Lantern sample.bin
+```
+
+When I have no clue to search for, I can give grepmorph a small list of
+[known patterns](docs/signatures.md). A hit tells me where to look. A few
+matching constants alone can't tell me whether a program uses an algorithm.
+
+```sh
+./build/grepmorph --signatures data/signatures.gm --context 8 client.exe
 ```
 
 ## Try it on a file in this repository
@@ -99,7 +107,8 @@ trace/grepmorph-trace --backend "$GH" --grepmorph ./build/grepmorph \
 The companion analyses a temporary copy locally. It shows the mapped address,
 referencing instructions, nearby function calls and a short disassembly.
 It never runs the executable. Check the guide for setup, backend advisories
-and an example with a relocated module.
+and an example with a relocated module. You can also
+[follow a signature hit](docs/trace.md#from-a-signature-to-a-reference) in the same example.
 
 ## What a hit tells you
 

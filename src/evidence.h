@@ -3,6 +3,7 @@
 #define GREPMORPH_EVIDENCE_H
 
 #include "base64.h"
+#include "signatures.h"
 
 typedef struct {
     uint64_t size;
@@ -23,6 +24,7 @@ typedef struct {
     const char *path, *query;
     size_t radius, gap;
     gm_transform transform;
+    const gm_signature *signature;
 } gm_evidence;
 
 bool gm_show_match(const gm_evidence *input, const gm_match *match, const gm_base64_match *token);

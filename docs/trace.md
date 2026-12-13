@@ -92,6 +92,41 @@ python3 tests/workflow.py --backend "$GH" --grepmorph build/grepmorph
 ```
 
 The last command rebuilds the fixture twice, reads the independent map and
-disassembly, checks both traces and exercises absent, duplicate, unreferenced,
+disassembly, checks the traces and exercises absent, duplicate, unreferenced,
 unmapped and invalid inputs. Toolchain changes may move addresses. The test
 derives them from your build. Neither command runs the PE.
+
+## From a signature to a reference
+
+Use the same build and `GH` setup as above. This time take both clues from
+[lantern.log](../examples/lantern.log). The number is independent of the
+message. The [example rule](../examples/lantern.gm) contains the ASCII bytes
+of the second line without its newline.
+
+```sh
+examples/build.sh
+image=build/lantern/lantern.exe
+gm=./build/grepmorph
+"$gm" --convert --morph uint16-le 12000
+"$gm" --hex 'e0 2e' --context 4 "$image"
+"$gm" --signatures data/signatures.gm "$image"
+"$gm" --signatures examples/lantern.gm --context 4 "$image"
+```
+
+On the Clang 23 build the count is at file offset 0x642, MZ is at zero
+and the message is at 0x600. Use the actual message offset from your
+scan in the following commands. Check that the input is the same build.
+A file coordinate can be passed directly to the companion, which handles
+mapping it to a static address.
+
+```sh
+offset=0x600
+"$gm" --inspect --offset "$offset" --length 26 "$image"
+trace/grepmorph-trace --backend "$GH" --file-offset "$offset" "$image"
+```
+
+The reference at 0x401026 points to the message at 0x402000. Compare it
+with the linker map as above. In the optional workflow test, Python checks
+a complete JSON result, passes its file offset to the companion and verifies
+the reference independently of symbol names. A transformed match has the
+same file offset but Ghidra sees the original stored bytes.

@@ -135,6 +135,7 @@ static bool decoded_context(const gm_evidence *in, const gm_base64_match *token,
 }
 
 bool gm_show_match(const gm_evidence *in, const gm_match *m, const gm_base64_match *token) {
+    if(token && in->transform.op) return false;
     const uint64_t pos = token ? token->source_offset : m->offset;
     const uint64_t span = token ? token->source_length : m->length;
     if(in->radius > 256 || pos > in->before.size || span > in->before.size - pos ||
@@ -156,8 +157,15 @@ bool gm_show_match(const gm_evidence *in, const gm_match *m, const gm_base64_mat
     if(ok) {
         fputs("\nFile  ", stdout);
         gm_print_path(stdout, in->path);
-        printf(" at 0x%016" PRIx64 " (%" PRIu64 " bytes)\nQuery  ", pos, span);
-        gm_print_path(stdout, in->query);
+        printf(" at 0x%016" PRIx64 " (%" PRIu64 " bytes)\n", pos, span);
+        if(in->signature) {
+            const gm_signature *rule = in->signature;
+            printf("Signature  %s (%s pattern)\nProvenance  %s",
+                   rule->name, rule->category, rule->provenance);
+        } else {
+            fputs("Query  ", stdout);
+            gm_print_path(stdout, in->query);
+        }
         printf("\nRepresentation  %s", gm_morph_name(m->morph));
         if(in->transform.op)
             printf(" in %s:0x%02x", gm_transform_name(in->transform), (unsigned)in->transform.value);

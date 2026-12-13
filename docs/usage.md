@@ -114,6 +114,12 @@ sample (64 bytes by default, maximum 256). Each row starts from the same
 source bytes. Values appear in numeric order with no score or inference of
 correct decoding. An empty region yields no candidates.
 
+## Searching without a query
+
+`--signatures DATABASE [options] PATH ...` reads [external rules](signatures.md).
+Use a single selected view or the original bytes. File handling, ordering,
+context, limits and exit codes are the same as for an ordinary search.
+
 ## Files, ordering and exit status
 
 Place options before the query. Supply one or more regular files, or add `-r`

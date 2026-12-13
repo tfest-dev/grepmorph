@@ -1,6 +1,7 @@
 """Optional end-to-end test. Compare Ghidra with the linker map and GNU objdump."""
 import argparse
 import hashlib
+import json
 from pathlib import Path
 import re
 import subprocess
@@ -53,6 +54,28 @@ class Workflow(unittest.TestCase):
                 self.assertEqual(bool(run.returncode), fail, run.stdout + run.stderr)
                 self.assertEqual(image.read_bytes(), original)
                 return run.stderr if fail else run.stdout
+
+            def records(*options):
+                raw = subprocess.check_output([args.grepmorph, '--json', *options])
+                return [json.loads(row) for row in raw.splitlines()]
+
+            word, = records('--convert', '--morph', 'uint16-le', '12000')
+            self.assertEqual(word['hex'], 'e02e')
+            number, end = records('--hex', word['hex'], image)
+            self.assertTrue(end['complete'])
+            self.assertEqual(int(number['source_offset'], 16),
+                             int(start, 16) + symbol('unrelated_sample_count') - int(vma, 16))
+            rule, end = records('--signatures', ROOT / 'examples/lantern.gm', image)
+            self.assertTrue(end['complete'])
+            self.assertEqual((rule['signature'], rule['view']), ('lantern-message', 'file'))
+            self.assertEqual(int(rule['source_offset'], 16), offset)
+            self.assertEqual(bytes.fromhex(rule['match_hex']), clue.encode())
+            preview = subprocess.check_output([args.grepmorph, '--inspect', '--offset',
+                                               rule['source_offset'], '--length', rule['source_length'],
+                                               image], text=True)
+            self.assertIn(clue, preview)
+            direct = trace('--file-offset', rule['source_offset'])
+            self.assertIn(f'direct reference to {target:#010x} at {site:#010x}', direct)
 
             core = subprocess.check_output([args.grepmorph, '--auto', '--context', '8',
                                             clue, image], text=True)

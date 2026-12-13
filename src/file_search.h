@@ -15,8 +15,8 @@
 
 typedef struct {
     size_t gap;
-    gm_transform transform;
     bool stop; /* Set by a sink to stop after the current match. */
+    gm_transform transform; /* Only for the file view. */
 } gm_scan_options;
 
 typedef enum {
