@@ -148,7 +148,8 @@ static void map_match(const gm_match *match, void *context) {
 
 static gm_scan_status search_candidate(
     FILE *stream, candidate *region, const gm_pattern *patterns, size_t pattern_count,
-    size_t chunk_size, gm_base64_match_sink sink, void *context, uint64_t *count
+    size_t chunk_size, gm_base64_match_sink sink, void *context, uint64_t *count,
+    gm_scan_options *options
 ) {
     if(!region->active || region->invalid) return GM_SCAN_OK;
     if(region->used) {
@@ -191,7 +192,7 @@ static gm_scan_status search_candidate(
     };
     uint64_t local_count = 0;
     status = gm_search_reader_patterns(read_decoded, &reader, patterns, pattern_count,
-                                        chunk_size, 0, map_match, &output, &local_count);
+                                        chunk_size, 0, map_match, &output, &local_count, options);
     if(output.status != GM_SCAN_OK) status = output.status;
 restore:
     if(fsetpos(stream, &resume) != 0) status = GM_SCAN_SEEK_ERROR;
@@ -201,7 +202,7 @@ restore:
 gm_scan_status gm_search_encoded(
     FILE *stream, const gm_pattern *patterns, size_t pattern_count,
     size_t chunk_size, uint64_t base_offset, gm_base64_match_sink sink,
-    void *context, uint64_t *match_count, gm_alphabet alphabet
+    void *context, uint64_t *match_count, gm_alphabet alphabet, gm_scan_options *options
 ) {
     if(match_count != NULL) *match_count = 0;
     if(stream == NULL || patterns == NULL || pattern_count == 0 ||
@@ -236,8 +237,8 @@ gm_scan_status gm_search_encoded(
             const uint8_t byte = buffer[i];
             if(!gm_token_byte(byte)) {
                 status = search_candidate(stream, &region, patterns, pattern_count,
-                                           chunk_size, sink, context, match_count);
-                if(status != GM_SCAN_OK) goto done;
+                                           chunk_size, sink, context, match_count, options);
+                if(status != GM_SCAN_OK || (options && options->stop)) goto done;
                 region.active = false;
                 continue;
             }
@@ -278,7 +279,7 @@ gm_scan_status gm_search_encoded(
         if(final) {
             if(failed) status = GM_SCAN_IO_ERROR;
             else status = search_candidate(stream, &region, patterns, pattern_count,
-                                            chunk_size, sink, context, match_count);
+                                            chunk_size, sink, context, match_count, options);
             break;
         }
     }
@@ -293,5 +294,5 @@ gm_scan_status gm_search_base64_regions(
     void *context, uint64_t *match_count
 ) {
     return gm_search_encoded(stream, patterns, pattern_count, chunk_size, base_offset,
-                             sink, context, match_count, GM_STANDARD);
+                             sink, context, match_count, GM_STANDARD, NULL);
 }

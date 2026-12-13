@@ -12,7 +12,7 @@ typedef gm_scan_status (*gm_read_fn)(void *context, uint8_t *buffer,
 gm_scan_status gm_search_reader_patterns(
     gm_read_fn read, void *reader_context, const gm_pattern *patterns,
     size_t pattern_count, size_t chunk_size, uint64_t base_offset,
-    gm_match_sink sink, void *context, uint64_t *match_count
+    gm_match_sink sink, void *context, uint64_t *match_count, gm_scan_options *options
 );
 
 #endif

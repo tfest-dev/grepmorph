@@ -73,6 +73,30 @@ class Acceptance(unittest.TestCase):
             self.file.write_bytes(token)
             self.invoke('--decode', 'base64url', 'f', code=1)
 
+    def presets(self):
+        self.file.write_bytes(b'abc|a\0b\0c\0|61-62-63|eGFiYw==|_2FiYw')
+        rows = self.records('--auto', 'abc')
+        self.assertEqual({r['view'] for r in rows[:-1]}, {'file', 'base64', 'base64url'})
+        self.assertIn('hex-dash', [r['morph'] for r in rows[:-1]])
+        self.assertIn('utf16-le', [r['morph'] for r in rows[:-1]])
+        self.file.write_bytes(struct.pack('<Hhf', 12000, -200, 1.5))
+        for query, name in [('12000', 'uint16-le'), ('-200', 'int16-le'), ('1.5', 'float32-le')]:
+            self.assertEqual(self.records('--number', '--', query)[0]['morph'], name)
+        for value in ('18446744073709551616', '-9223372036854775809', 'junk', '1e'):
+            self.invoke('--number', '--', value, code=2)
+        self.file.write_bytes(b'|' * 65535 + b'abbxc|aaa')
+        row, end = self.records('--max-gap', '1', 'abc')
+        self.assertEqual((int(row['source_offset'], 16), row['source_length']), (65535, '5'))
+        self.assertEqual(self.records('--max-gap', '0', 'aa'), self.records('aa'))
+        self.assertEqual(len(self.records('--max-gap', '1', 'aa')), 3)
+        limited = self.records('--limit', '1', 'aa')
+        self.assertEqual(len(limited), 2)
+        self.assertTrue(limited[-1]['limited'])
+        self.assertFalse(limited[-1]['complete'])
+        for args in [('--limit', '0'), ('--max-gap', '257'), ('--max-gap', '1', '--text'),
+                     ('--auto', '--number'), ('--limit', '-1'), ('--number', '--morph', 'raw')]:
+            self.invoke(*args, 'a', code=2)
+
 
 if __name__ == '__main__':
     unittest.main(defaultTest='Acceptance.' + CASE)

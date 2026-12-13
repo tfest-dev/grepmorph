@@ -18,13 +18,32 @@
 
 _Static_assert(SIZE_MAX <= UINT64_MAX, "size_t must fit in uint64_t");
 
+/* Scan backwards. For every query suffix keep its nearest viable start and
+ * associated end. A nearer viable successor always satisfies the gap if any
+ * farther successor could. Ascending j prevents reusing a byte. */
+static void gap_spans(const uint8_t *data, size_t length, const gm_pattern *pattern,
+                      size_t gap, size_t *spans) {
+    size_t next[GM_GAP_BYTES + 1] = {0}, end[GM_GAP_BYTES + 1] = {0};
+    for(size_t pos = length; pos-- > 0;) {
+        spans[pos] = 0;
+        for(size_t j = 0; j < pattern->length; ++j) {
+            if(data[pos] != pattern->bytes[j]) continue;
+            if(j + 1 == pattern->length) end[j] = pos;
+            else if(next[j + 1] && next[j + 1] - pos <= gap + 1) end[j] = end[j + 1];
+            else continue;
+            next[j] = pos;
+            if(j == 0) spans[pos] = end[j] - pos + 1;
+        }
+    }
+}
+
 /* Delay starts in the final longest-pattern-minus-one bytes until the next
  * read. At EOF, flush the tail against shorter patterns too. This avoids both
  * duplicate short-pattern hits and chunk-dependent result ordering. */
 gm_scan_status gm_search_reader_patterns(
     gm_read_fn read, void *reader_context, const gm_pattern *patterns, size_t pattern_count,
     size_t chunk_size, uint64_t base_offset, gm_match_sink sink,
-    void *context, uint64_t *match_count
+    void *context, uint64_t *match_count, gm_scan_options *options
 ) {
     if(match_count != NULL) *match_count = 0;
     if(read == NULL || patterns == NULL || pattern_count == 0 ||
@@ -38,10 +57,23 @@ gm_scan_status gm_search_reader_patterns(
         }
         if(patterns[i].length > longest) longest = patterns[i].length;
     }
+    const size_t gap = options ? options->gap : 0;
+    if(gap) {
+        if(pattern_count != 1 || patterns->comparison != GM_COMPARE_EXACT ||
+           longest > GM_GAP_BYTES || gap > GM_GAP_LIMIT) return GM_SCAN_INVALID_ARGUMENT;
+        longest += gap * (longest - 1);
+    }
     if(longest - 1 > SIZE_MAX - chunk_size) return GM_SCAN_INVALID_ARGUMENT;
-    uint8_t *buffer = malloc(chunk_size + longest - 1);
+    const size_t capacity = chunk_size + (longest - 1);
+    if(gap && capacity > SIZE_MAX / sizeof(size_t)) return GM_SCAN_INVALID_ARGUMENT;
+    uint8_t *buffer = malloc(capacity);
     if(buffer == NULL) return GM_SCAN_NO_MEMORY;
 
+    size_t *spans = gap ? malloc(capacity * sizeof(*spans)) : NULL;
+    if(gap && !spans) {
+        free(buffer);
+        return GM_SCAN_NO_MEMORY;
+    }
     size_t carry = 0;
     uint64_t consumed = 0;
     gm_scan_status status = GM_SCAN_OK;
@@ -71,21 +103,27 @@ gm_scan_status gm_search_reader_patterns(
          * would be one past UINT64_MAX, but the retained tail is still valid. */
         const uint64_t window_base = available != 0 ?
                                      base_offset + (consumed - (uint64_t)carry) : 0;
+        if(gap) gap_spans(buffer, available, patterns, gap, spans);
         for(size_t offset = 0; offset < ready; ++offset) {
             for(size_t i = 0; i < pattern_count; ++i) {
                 const gm_pattern *pattern = &patterns[i];
-                if(!gm_pattern_matches(buffer + offset, available - offset, pattern)) continue;
+                if(gap ? !spans[offset] :
+                   !gm_pattern_matches(buffer + offset, available - offset, pattern)) continue;
                 if(*match_count == UINT64_MAX) {
                     status = GM_SCAN_MATCH_OVERFLOW;
                     goto done;
                 }
                 const gm_match match = {
                     .offset = window_base + (uint64_t)offset,
-                    .length = pattern->length,
+                    .length = gap ? spans[offset] : pattern->length,
                     .morph = pattern->morph,
                 };
                 ++*match_count;
                 if(sink != NULL) sink(&match, context);
+                if(options && options->stop) {
+                    status = read_status;
+                    goto done;
+                }
             }
         }
         consumed += (uint64_t)received;
@@ -97,6 +135,7 @@ gm_scan_status gm_search_reader_patterns(
         if(carry != 0) memmove(buffer, buffer + ready, carry);
     }
 done:
+    free(spans);
     free(buffer);
     return status;
 }
@@ -119,7 +158,16 @@ gm_scan_status gm_search_stream_patterns(
         return GM_SCAN_INVALID_ARGUMENT;
     }
     return gm_search_reader_patterns(read_stream, stream, patterns, pattern_count,
-                                      chunk_size, base_offset, sink, context, match_count);
+                                      chunk_size, base_offset, sink, context, match_count, NULL);
+}
+
+gm_scan_status gm_search_file_view(
+    FILE *stream, const gm_pattern *patterns, size_t pattern_count,
+    gm_match_sink sink, void *context, uint64_t *count, gm_scan_options *options
+) {
+    if(!stream) return GM_SCAN_INVALID_ARGUMENT;
+    return gm_search_reader_patterns(read_stream, stream, patterns, pattern_count,
+                                    GM_DEFAULT_CHUNK_SIZE, 0, sink, context, count, options);
 }
 
 gm_scan_status gm_search_stream(

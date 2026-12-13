@@ -50,7 +50,7 @@ gm_scan_status gm_search_base64_regions(
 gm_scan_status gm_search_encoded(
     FILE *stream, const gm_pattern *patterns, size_t pattern_count,
     size_t chunk_size, uint64_t base_offset, gm_base64_match_sink sink,
-    void *context, uint64_t *match_count, gm_alphabet alphabet
+    void *context, uint64_t *match_count, gm_alphabet alphabet, gm_scan_options *options
 );
 
 #endif

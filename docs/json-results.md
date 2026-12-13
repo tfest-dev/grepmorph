@@ -88,3 +88,9 @@ means incomplete results. Do not infer completion from the presence of match rec
 The format intentionally contains observed offsets and representations, not AI confidence
 scores or generated explanations. Preserve file identity/digests outside the scanner when
 building a reconstruction workflow; paths and offsets alone do not identify immutable input.
+
+With positive `--max-gap`, `max_gap` gives the bound and lengths cover the observed
+span, including intervening bytes. `--limit` stops immediately on reaching the cap,
+even if the last result happened to be the final possible match. The summary then
+includes `limited=true` and `complete=false`. Status 0 still indicates a match.
+**Always check `complete` in addition to process status.**

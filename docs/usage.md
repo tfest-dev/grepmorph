@@ -28,3 +28,19 @@ Repeat **--morph NAME** for a union. Every requested conversion must succeed.
 Tokens are maximal runs of ASCII alphanumerics and the characters + / - _ =.
 Only the selected alphabet is allowed, with zero unused bits and canonical terminal
 padding. URL tokens may also omit padding. Whitespace separates tokens. No nesting.
+
+## Presets and limits
+
+`--auto` selects UTF-8, both UTF-16 and UTF-32 orders, Windows-1252 when
+representable and hex forms. It searches the file, then both Base64 alphabets.
+Shared canonical tokens are searched once as standard Base64. Equivalent byte
+patterns with different labels remain distinct observations.
+
+`--number` selects fitting unsigned widths for non-negative integers, signed widths
+for minus-prefixed integers, and fitting float formats for decimal point or exponent
+input. Both byte orders are used. Presets print selected morphs to stderr.
+
+`--max-gap N` allows up to N intervening bytes between each pair of raw query bytes.
+Zero uses the exact engine. Positive gaps are limited to 256 and 128 query bytes
+and use a backwards dynamic programme over overlapping chunks. Each start gets one
+span ending at the earliest viable completion. `--limit N` stops globally at N hits.

@@ -8,6 +8,14 @@
 
 #define GM_DEFAULT_CHUNK_SIZE ((size_t)65536)
 
+#define GM_GAP_BYTES 128
+#define GM_GAP_LIMIT 256
+
+typedef struct {
+    size_t gap;
+    bool stop; /* Set by a sink to stop after the current match. */
+} gm_scan_options;
+
 typedef enum {
     GM_SCAN_OK = 0,
     GM_SCAN_INVALID_ARGUMENT,
@@ -52,6 +60,11 @@ gm_scan_status gm_search_stream_patterns(
     FILE *stream, const gm_pattern *patterns, size_t pattern_count,
     size_t chunk_size, uint64_t base_offset, gm_match_sink sink,
     void *context, uint64_t *match_count
+);
+
+gm_scan_status gm_search_file_view(
+    FILE *stream, const gm_pattern *patterns, size_t pattern_count,
+    gm_match_sink sink, void *context, uint64_t *count, gm_scan_options *options
 );
 
 const char *gm_scan_status_name(gm_scan_status status);
