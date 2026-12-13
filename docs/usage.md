@@ -44,3 +44,16 @@ input. Both byte orders are used. Presets print selected morphs to stderr.
 Zero uses the exact engine. Positive gaps are limited to 256 and 128 query bytes
 and use a backwards dynamic programme over overlapping chunks. Each start gets one
 span ending at the earliest viable completion. `--limit N` stops globally at N hits.
+
+## Reading findings
+
+`--readable` or `--context N` shows the original query and marks each span in
+brackets. Context defaults to 16 bytes per side, up to 256. Dots stand for
+non-printable or non-ASCII bytes. Spans longer than 128 bytes show a prefix and
+ellipsis. The full span length remains visible. Decoded offsets start at the
+beginning of the token. The encoded view covers contributing groups.
+
+Context comes from the same open file. A mismatch against the observed bytes,
+a failed reread or a detected size or modification time change makes the search
+incomplete. Metadata can miss changes, particularly on coarse clocks. Use a
+stable copy for repeatable evidence. This is a live read without snapshot isolation.

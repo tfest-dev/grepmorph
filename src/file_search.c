@@ -115,6 +115,7 @@ gm_scan_status gm_search_reader_patterns(
                 }
                 const gm_match match = {
                     .offset = window_base + (uint64_t)offset,
+                    .observed = buffer + offset,
                     .length = gap ? spans[offset] : pattern->length,
                     .morph = pattern->morph,
                 };

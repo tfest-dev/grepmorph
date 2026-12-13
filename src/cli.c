@@ -1,4 +1,5 @@
 #include "cli.h"
+#include "evidence.h"
 #include "base64.h"
 #include "file_search.h"
 #include "grepmorph.h"
@@ -14,6 +15,8 @@
 
 typedef struct {
     const char *path;
+    gm_evidence *evidence;
+    bool inconsistent;
     uint64_t remaining, emitted;
     gm_scan_options *options;
     bool json;
@@ -49,6 +52,7 @@ static void print_usage(FILE *stream, const char *program) {
         "--decode base64 searches selected morphs inside canonical Base64 tokens.\n"
         "  Use --decode base64url for the URL alphabet and optional padding.\n"
         "  Invalid complete tokens are skipped; valid tokens are reread to search.\n"
+        "--readable shows matched bytes and neighbours. --context N sets 0..256 per side.\n"
         "--json emits versioned JSON Lines matches and a final completion summary.\n"
         "-- ends option parsing, allowing a query beginning with '-'.\n"
         "-r, --recursive searches directories as well as files.\n"
@@ -132,19 +136,6 @@ invalid:
     return NULL;
 }
 
-/* Do not let a filename inject terminal control characters into output. */
-static void print_path(FILE *stream, const char *path) {
-    for(const unsigned char *p = (const unsigned char *)path; *p != 0; ++p) {
-        if(*p == '\\') {
-            fputs("\\\\", stream);
-        } else if(*p < 0x20 || *p == 0x7f) {
-            fprintf(stream, "\\x%02x", (unsigned int)*p);
-        } else {
-            fputc(*p, stream);
-        }
-    }
-}
-
 /* JSON is ASCII-only. Display paths map each non-ASCII byte to U+00xx;
  * path_hex is the authoritative, lossless path byte string, not a Unicode
  * normalisation. This works even for invalid UTF-8 POSIX filenames. */
@@ -191,11 +182,19 @@ static void print_match(const gm_match *match, void *context) {
     if(output->output_failed) return;
     ++output->emitted;
     if(output->remaining && !--output->remaining) output->options->stop = true;
+    if(output->evidence) {
+        if(!gm_show_match(output->evidence, match, NULL)) {
+            output->inconsistent = true;
+            output->options->stop = true;
+        }
+        output->output_failed = ferror(stdout) != 0;
+        return;
+    }
     if(output->json) {
         print_json_match(output, *match, NULL);
         return;
     }
-    print_path(stdout, output->path);
+    gm_print_path(stdout, output->path);
     if(output->options->gap) {
         printf(":0x%016" PRIx64 ":raw:span=%zu\n", match->offset, match->length);
         output->output_failed = ferror(stdout) != 0;
@@ -212,11 +211,19 @@ static void print_decoded_match(const gm_base64_match *match, void *context) {
     if(output->output_failed) return;
     ++output->emitted;
     if(output->remaining && !--output->remaining) output->options->stop = true;
+    if(output->evidence) {
+        if(!gm_show_match(output->evidence, &match->decoded, match)) {
+            output->inconsistent = true;
+            output->options->stop = true;
+        }
+        output->output_failed = ferror(stdout) != 0;
+        return;
+    }
     if(output->json) {
         print_json_match(output, match->decoded, match);
         return;
     }
-    print_path(stdout, output->path);
+    gm_print_path(stdout, output->path);
     if(fprintf(stdout, ":0x%016" PRIx64 ":%s/%s:decoded=0x%016" PRIx64
                ":region=0x%016" PRIx64 ":source-length=%" PRIu64 "\n",
                match->source_offset, match->url ? "base64url" : "base64", gm_morph_name(match->decoded.morph),
@@ -226,7 +233,7 @@ static void print_decoded_match(const gm_base64_match *match, void *context) {
 
 static void report_file_error(const char *path, const char *message) {
     fputs("grepmorph: ", stderr);
-    print_path(stderr, path);
+    gm_print_path(stderr, path);
     fprintf(stderr, ": %s\n", message);
 }
 
@@ -245,6 +252,9 @@ static void report_open_error(const char *path, int error) {
 
 typedef struct {
     const gm_morph_set *morphs;
+    const char *query;
+    size_t radius;
+    bool readable, limited;
     gm_scan_options options;
     uint64_t limit, files;
     bool automatic;
@@ -271,13 +281,18 @@ static bool search_file(const char *path, bool explicit_input, void *context) {
         search->any_error = true;
         return true;
     }
-    output_context output = {.path = path, .json = search->json, .options = &search->options,
+    gm_evidence evidence = {.stream = stream, .path = path, .query = search->query,
+                            .radius = search->radius, .gap = search->options.gap};
+    const bool verify = search->readable || search->decode_base64 || search->automatic;
+    output_context output = {.path = path, .json = search->json,
+                             .evidence = search->readable ? &evidence : NULL, .options = &search->options,
                              .remaining = search->limit ? search->limit - search->match_count : 0};
     const gm_morph_set *set = search->morphs;
     gm_scan_status status = GM_SCAN_OK;
     uint64_t count = 0;
     ++search->files;
-    if(!search->decode_base64) {
+    if(verify && !gm_stamp_file(stream, &evidence.before)) status = GM_SCAN_IO_ERROR;
+    if(status == GM_SCAN_OK && !search->decode_base64) {
         status = gm_search_file_view(stream, set->patterns, set->count, print_match, &output,
                                      &count, &search->options);
     }
@@ -292,6 +307,9 @@ static bool search_file(const char *path, bool explicit_input, void *context) {
     } else search->match_count += output.emitted;
     if(output.emitted) search->any_match = true;
     if(status != GM_SCAN_OK) report_path_error(path, gm_scan_status_name(status), search);
+    if(output.inconsistent || (verify && !gm_unchanged(stream, &evidence.before)))
+        report_path_error(path, "input changed or context could not be verified", search);
+    if(search->limit && search->match_count >= search->limit) search->limited = true;
     if(fclose(stream) != 0) report_path_error(path, "file close failed", search);
     if(output.output_failed) {
         search->any_error = true;
@@ -356,6 +374,8 @@ int gm_cli_run(int argc, char **argv) {
 
     bool automatic = false, number = false, gap_set = false;
     uint64_t gap = 0, limit = 0;
+    bool readable = false, context_set = false;
+    uint64_t radius = 16;
     bool escaped = false;
     bool hex = false;
     gm_alphabet alphabet = GM_STANDARD;
@@ -397,6 +417,18 @@ int gm_cli_run(int argc, char **argv) {
             gap_set = true;
             if(++argument == argc || !parse_size(argv[argument], &gap) || gap > GM_GAP_LIMIT) {
                 fputs("grepmorph: --max-gap requires 0 to 256 intervening bytes\n", stderr);
+                return 2;
+            }
+            continue;
+        }
+        if(strcmp(argv[argument], "--readable") == 0 && !readable) {
+            readable = true;
+            continue;
+        }
+        if(strcmp(argv[argument], "--context") == 0 && !context_set) {
+            context_set = true;
+            if(++argument == argc || !parse_size(argv[argument], &radius) || radius > 256) {
+                fputs("grepmorph: --context requires 0 to 256 bytes\n", stderr);
                 return 2;
             }
             continue;
@@ -452,6 +484,11 @@ int gm_cli_run(int argc, char **argv) {
             continue;
         }
         fputs("grepmorph: unknown, repeated or conflicting option; use --help\n", stderr);
+        return 2;
+    }
+    readable = readable || context_set;
+    if(json && readable) {
+        fputs("grepmorph: choose --json or readable context\n", stderr);
         return 2;
     }
     if((automatic || number) && ((automatic && number) || selection || text || hex ||
@@ -515,13 +552,14 @@ int gm_cli_run(int argc, char **argv) {
         fputc('\n', stderr);
         return 2;
     }
-    if(automatic || number) {
+    if((automatic || number) && !readable) {
         fputs("Selected", stderr);
         for(size_t i = 0; i < morphs.count; ++i)
             fprintf(stderr, " %s", gm_morph_name(morphs.patterns[i].morph));
         fputc('\n', stderr);
     }
-    search_context search = {.morphs = &morphs, .automatic = automatic, .limit = limit,
+    search_context search = {.morphs = &morphs, .readable = readable,
+        .query = query, .radius = (size_t)radius, .automatic = automatic, .limit = limit,
         .options = {.gap = (size_t)gap}, .decode_base64 = decode_base64,
         .alphabet = automatic ? GM_EITHER : alphabet, .json = json};
     for(; argument < argc && !search.options.stop && !search.output_failed; ++argument) {
@@ -530,16 +568,25 @@ int gm_cli_run(int argc, char **argv) {
         );
         if(status == GM_WALK_ERROR) search.any_error = true;
     }
+    if(readable) {
+        printf("\nSearched %" PRIu64 " file(s)%s in %s using", search.files,
+               recursive ? " recursively" : "", automatic ? "file and Base64 views" :
+               !decode_base64 ? "file view" : alphabet == GM_URL ? "base64url" : "base64");
+        for(size_t i = 0; i < morphs.count; ++i)
+            printf(" %s", gm_morph_name(morphs.patterns[i].morph));
+        printf("\n%" PRIu64 " finding(s), %s\n", search.match_count,
+               search.any_error ? "incomplete (error)" : search.limited ? "limited" : "complete");
+    }
     if(fflush(stdout) != 0 || ferror(stdout)) {
         fputs("grepmorph: output write failed\n", stderr);
         search.any_error = true;
     }
-    if(search.options.stop) fputs("grepmorph: result limit reached, search incomplete\n", stderr);
+    if(search.limited) fputs("grepmorph: result limit reached, search incomplete\n", stderr);
     const int exit_code = search.any_error ? 2 : (search.any_match ? 0 : 1);
     if(json && !search.output_failed && !ferror(stdout)) {
         fprintf(stdout, "{\"schema\":\"grepmorph.results.v1\",\"type\":\"summary\","
                 "%s\"matches\":\"%" PRIu64 "\",\"complete\":%s,\"exit_code\":%d}\n",
-                search.options.stop ? "\"limited\":true," : "",
+                search.limited ? "\"limited\":true," : "",
                 search.match_count, (search.any_error || search.options.stop) ? "false" : "true", exit_code);
         if(fflush(stdout) != 0 || ferror(stdout)) {
             fputs("grepmorph: output write failed\n", stderr);

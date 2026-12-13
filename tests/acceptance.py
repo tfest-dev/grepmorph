@@ -97,6 +97,27 @@ class Acceptance(unittest.TestCase):
                      ('--auto', '--number'), ('--limit', '-1'), ('--number', '--morph', 'raw')]:
             self.invoke(*args, 'a', code=2)
 
+    def context(self):
+        self.file.write_bytes(b'Fa0B|' + b'!' * 65528 + b'abcabc')
+        text = self.invoke('--context', '4', '--morph', 'hex-text', '--hex', 'fa0b')
+        self.assertIn('[Fa0B]|!!!', text)
+        self.assertIn('46 61 30 42', text)
+        text = self.invoke('--context', '3', 'abc')
+        self.assertIn('!!![abc]abc', text)
+        self.assertIn('abc[abc]', text)
+        self.assertIn('2 finding(s), complete', text)
+        self.assertIn('limited', self.invoke('--readable', '--limit', '1', 'abc'))
+        self.file.write_bytes(b'|' + base64.b64encode(b'xxabcZabc!') + b'|')
+        text = self.invoke('--context', '2', '--decode', 'base64', 'abc')
+        self.assertIn('Encoded  |[eHhhYmNa]', text)
+        self.assertIn('xx[abc]Za', text)
+        self.assertIn('cZ[abc]!', text)
+        self.assertIn('2 finding(s)', text)
+        self.invoke('--context', '257', 'abc', code=2)
+        self.invoke('--json', '--readable', 'abc', code=2)
+        self.file.write_bytes(b'abc\x1b\x01')
+        self.assertNotIn('\x1b', self.invoke('--readable', 'abc'))
+
 
 if __name__ == '__main__':
     unittest.main(defaultTest='Acceptance.' + CASE)

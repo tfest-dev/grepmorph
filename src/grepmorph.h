@@ -60,6 +60,7 @@ typedef struct {
 typedef struct {
     uint64_t offset;
     size_t length;
+    const uint8_t *observed; /* Borrowed only during the sink call. */
     gm_morph morph;
 } gm_match;
 

@@ -25,6 +25,7 @@ size_t gm_search_exact(
 
         const gm_match match = {
             .offset = (uint64_t)offset,
+            .observed = haystack + offset,
             .length = needle_length,
             .morph = morph,
         };
