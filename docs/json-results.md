@@ -16,7 +16,7 @@ remains ordinary text.
 | `type` | `"match"`. |
 | `path_display` | Byte-oriented display of the input path. Bytes >= 0x7f become U+00xx escapes; this is not Unicode path decoding. |
 | `path_hex` | Authoritative, lossless lowercase hex of the path bytes, without a terminator. |
-| `view` | `"file"` for ordinary searches, or `"base64"` for the decoded view. |
+| `view` | `"file"` for ordinary searches, or `"base64"` or `"base64url"` for decoded views. |
 | `morph` | Concrete query representation, such as `raw`, `utf16-le` or `uint16-be`. |
 | `source_offset` | Absolute input-file byte offset as `0x` plus 16 lowercase hex digits. |
 | `source_length` | Covering span length in the input file, as a decimal string. |
@@ -50,6 +50,7 @@ source_offset = r + 4 * floor(d / 3)
 source_length = 4 * (floor((d + n - 1) / 3) - floor(d / 3) + 1)
 ```
 
+For unpadded URL tokens, clip the final quantum to the actual token end.\n
 All offsets are bytes, not characters or virtual addresses. A reverse-engineering adapter
 must map file positions through executable sections before using decompiler addresses.
 Base64 data is not automatically executable code.

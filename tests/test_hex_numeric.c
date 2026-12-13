@@ -14,7 +14,7 @@ static const gm_morph numeric_kinds[] = {
 };
 static const size_t widths[] = {1, 2, 2, 4, 4, 8, 8};
 
-static gm_morph_set generate(const char *query, unsigned int selection) {
+static gm_morph_set generate(const char *query, gm_selection selection) {
     gm_morph_set set = {0};
     CHECK(gm_morph_generate((const uint8_t *)query, strlen(query), selection, &set, NULL) == GM_MORPH_OK);
     return set;
@@ -176,10 +176,10 @@ static void selection_and_ownership(void) {
     const unsigned int bits[] = {GM_SELECT_RAW, GM_SELECT_UTF8, GM_SELECT_UTF16_LE, GM_SELECT_UTF16_BE,
         GM_SELECT_HEX_TEXT, GM_SELECT_UINT8, GM_SELECT_UINT16_LE, GM_SELECT_UINT16_BE,
         GM_SELECT_UINT32_LE, GM_SELECT_UINT32_BE, GM_SELECT_UINT64_LE, GM_SELECT_UINT64_BE};
-    for(unsigned int mask = 1; mask < (1u << GM_MAX_QUERY_MORPHS); ++mask) {
+    for(unsigned int mask = 1; mask < (1u << (sizeof(bits) / sizeof(bits[0]))); ++mask) {
         unsigned int selection = 0;
         size_t expected_count = 0;
-        for(size_t i = 0; i < GM_MAX_QUERY_MORPHS; ++i) {
+        for(size_t i = 0; i < (sizeof(bits) / sizeof(bits[0])); ++i) {
             if((mask & (1u << i)) != 0) { selection |= bits[i]; ++expected_count; }
         }
         gm_morph_set set = generate("127", selection);
@@ -281,7 +281,7 @@ static void stream_integers(void) {
     }
     gm_morph_set_free(&set);
     set = generate("127", GM_SELECT_ALL);
-    uint8_t data[256];
+    uint8_t data[GM_MAX_QUERY_MORPHS * 16];
     memset(data, '|', sizeof(data));
     for(size_t i = 0; i < set.count; ++i) {
         memcpy(data + 1 + i * 16, set.patterns[i].bytes, set.patterns[i].length);

@@ -1,0 +1,78 @@
+"""Black-box checks with independent fixture encoders."""
+import base64
+import json
+import os
+from pathlib import Path
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+
+PROGRAM = sys.argv.pop(1)
+CASE = sys.argv.pop(1)
+
+
+class Acceptance(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.file = Path(folder.name) / 'test data.bin'
+
+    def invoke(self, *args, code=0):
+        p = subprocess.run([PROGRAM, *args, self.file], capture_output=True, timeout=10)
+        self.assertEqual(p.returncode, code, (args, p.stderr, p.stdout[:500]))
+        return p.stdout.decode('utf-8')
+
+    def records(self, *args, code=0):
+        rows = [json.loads(line) for line in self.invoke('--json', *args, code=code).splitlines()]
+        self.assertEqual(rows[-1]['type'], 'summary')
+        self.assertEqual(int(rows[-1]['matches']), len(rows) - 1)
+        self.assertEqual(rows[-1]['exit_code'], code)
+        return rows
+
+    def representations(self):
+        def check(data, *args):
+            self.file.write_bytes(b'|' * 65535 + data)
+            row, end = self.records(*args)
+            self.assertEqual(int(row['source_offset'], 16), 65535)
+            self.assertEqual(int(row['source_length']), len(data))
+            self.assertTrue(end['complete'])
+
+        for bits in (8, 16, 32, 64):
+            for suffix, order in (('-le', 'little'), ('-be', 'big')):
+                name = 'int8' if bits == 8 else f'int{bits}{suffix}'
+                lim = 1 << (bits - 1)
+                for n in (-lim, -1, lim - 1):
+                    check(n.to_bytes(bits // 8, order, signed=True), '--morph', name, '--', str(n))
+                for n in (-lim - 1, lim):
+                    self.invoke('--morph', name, '--', str(n), code=2)
+        for prec, fmt in ((32, 'f'), (64, 'd')):
+            for suffix, order in (('-le', '<'), ('-be', '>')):
+                for n in ('-0', '1.25e-3'):
+                    check(struct.pack(order + fmt, float(n)), '--morph', f'float{prec}{suffix}', '--', n)
+        for bad in ('nan', 'inf', ' 1', '0x1p2', '1e', '1e500', '1e-500', '1.2x'):
+            self.invoke('--morph', 'float32-le', bad, code=2)
+        for enc in ('utf-32-le', 'utf-32-be', 'cp1252'):
+            name = 'windows-1252' if enc == 'cp1252' else enc.replace('utf-', 'utf')
+            value = 'ascii' if os.name == 'nt' else 'é€' if enc == 'cp1252' else 'é🦊'
+            check(value.encode(enc), '--morph', name, value)
+        if os.name != 'nt':
+            self.invoke('--morph', 'windows-1252', '🦊', code=2)
+        check(b'A\0\xff\n\\', '--escaped', r'A\0\xff\n\\')
+        for bad in ('\\', r'\x', r'\x1', r'\xNN', r'\q'):
+            self.invoke('--escaped', bad, code=2)
+        for name, stored in [('space', 'Fa 0b'), ('colon', 'FA:0B'), ('dash', 'fa-0B'),
+                             ('escaped', r'\xFa\x0b')]:
+            check(stored.encode(), '--hex', '--morph', 'hex-' + name, 'fa0b')
+        token = base64.urlsafe_b64encode(b'\xfb\xff!ab')
+        for data in (token, token.rstrip(b'=')):
+            check(data, '--decode', 'base64url', '!ab')
+            self.invoke('--decode', 'base64', '!ab', code=1)
+        for token in (b'-/8=', b'Zh', b'Zg=', b'a', b'Zg==='):
+            self.file.write_bytes(token)
+            self.invoke('--decode', 'base64url', 'f', code=1)
+
+
+if __name__ == '__main__':
+    unittest.main(defaultTest='Acceptance.' + CASE)

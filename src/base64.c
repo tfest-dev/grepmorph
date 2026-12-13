@@ -9,41 +9,45 @@
 
 _Static_assert(SIZE_MAX <= UINT64_MAX, "size_t must fit in uint64_t");
 
-static int sextet(uint8_t byte) {
+static int sextet(uint8_t byte, bool url) {
     if(byte >= 'A' && byte <= 'Z') return byte - 'A';
     if(byte >= 'a' && byte <= 'z') return byte - 'a' + 26;
     if(byte >= '0' && byte <= '9') return byte - '0' + 52;
-    if(byte == '+') return 62;
-    if(byte == '/') return 63;
+    if(byte == (url ? '-' : '+')) return 62;
+    if(byte == (url ? '_' : '/')) return 63;
     return -1;
 }
 
-/* Exactly four accessible input bytes; returns zero for a noncanonical group.
- * No padding bytes are read as data. Each conversion is within uint8_t range. */
-static size_t decode_quad(const uint8_t input[4], uint8_t output[3]) {
-    const int a = sextet(input[0]);
-    const int b = sextet(input[1]);
+/* Unpadded terminal groups are permitted only for the URL alphabet. */
+size_t gm_decode_group(const uint8_t *input, size_t length, uint8_t output[3], bool url) {
+    if(length < 2 || length > 4 || (length < 4 && (!url || input[length - 1] == '=')))
+        return 0;
+    const int a = sextet(input[0], url);
+    const int b = sextet(input[1], url);
     if(a < 0 || b < 0) return 0;
     output[0] = (uint8_t)((a << 2) | (b >> 4));
+    if(length == 2) return (b & 15) == 0 ? 1 : 0;
     if(input[2] == '=') {
         return input[3] == '=' && (b & 15) == 0 ? 1 : 0;
     }
-    const int c = sextet(input[2]);
+    const int c = sextet(input[2], url);
     if(c < 0) return 0;
     output[1] = (uint8_t)(((b & 15) << 4) | (c >> 2));
-    if(input[3] == '=') return (c & 3) == 0 ? 2 : 0;
-    const int d = sextet(input[3]);
+    if(length == 3 || input[3] == '=') return (c & 3) == 0 ? 2 : 0;
+    const int d = sextet(input[3], url);
     if(d < 0) return 0;
     output[2] = (uint8_t)(((c & 3) << 6) | d);
     return 3;
 }
 
-static bool token_byte(uint8_t byte) {
-    return sextet(byte) >= 0 || byte == '=' || byte == '-' || byte == '_';
+bool gm_token_byte(uint8_t byte) {
+    return sextet(byte, false) >= 0 || byte == '=' || byte == '-' || byte == '_';
 }
 
 typedef struct {
     bool active;
+    bool url;
+    bool standard;
     bool invalid;
     bool padded;
     uint8_t quad[4];
@@ -57,6 +61,7 @@ typedef struct {
 
 typedef struct {
     FILE *stream;
+    bool url;
     uint64_t remaining;
     uint8_t input[4096];
     size_t input_used;
@@ -87,9 +92,11 @@ static gm_scan_status read_decoded(void *context, uint8_t *buffer, size_t capaci
             }
             reader->remaining -= (uint64_t)wanted;
         }
-        if(reader->input_length - reader->input_used < 4) return GM_SCAN_INVALID_ENCODING;
-        const size_t decoded = decode_quad(reader->input + reader->input_used, reader->pending);
-        reader->input_used += 4;
+        size_t group = reader->input_length - reader->input_used;
+        if(group > 4) group = 4;
+        const size_t decoded = gm_decode_group(reader->input + reader->input_used, group,
+                                               reader->pending, reader->url);
+        reader->input_used += group;
         if(decoded == 0 || (decoded < 3 &&
            (reader->remaining != 0 || reader->input_used != reader->input_length))) {
             return GM_SCAN_INVALID_ENCODING;
@@ -120,30 +127,37 @@ static void map_match(const gm_match *match, void *context) {
     /* The generic matcher ensures offset + length - 1 is in range. Confirm
      * encoded coverage before multiplying, including for high base offsets. */
     const uint64_t last = match->offset + (uint64_t)(match->length - 1);
-    if(output->region->length < 4 ||
-       last / 3 > (output->region->length - 4) / 4) {
+    if(last >= output->region->decoded_length) {
         output->status = GM_SCAN_INVALID_ENCODING;
         return;
     }
     const uint64_t first_quantum = (match->offset / 3) * 4;
     const uint64_t last_quantum = (last / 3) * 4;
     const gm_base64_match mapped = {
+        .url = output->region->url,
         .decoded = *match,
         .region_offset = output->region->offset,
         .region_length = output->region->length,
         .source_offset = output->region->offset + first_quantum,
-        .source_length = last_quantum - first_quantum + 4,
+        .source_length = last_quantum - first_quantum +
+            (output->region->length - last_quantum < 4 ? output->region->length - last_quantum : 4),
     };
     ++*output->count;
     if(output->sink != NULL) output->sink(&mapped, output->context);
 }
 
 static gm_scan_status search_candidate(
-    FILE *stream, const candidate *region, const gm_pattern *patterns, size_t pattern_count,
+    FILE *stream, candidate *region, const gm_pattern *patterns, size_t pattern_count,
     size_t chunk_size, gm_base64_match_sink sink, void *context, uint64_t *count
 ) {
-    if(!region->active || region->invalid || region->used != 0 || region->length < 4) {
-        return GM_SCAN_OK;
+    if(!region->active || region->invalid) return GM_SCAN_OK;
+    if(region->used) {
+        if(region->standard) return GM_SCAN_OK;
+        uint8_t bytes[3];
+        size_t n = gm_decode_group(region->quad, region->used, bytes, true);
+        if(!n) return GM_SCAN_OK;
+        region->decoded_length += n;
+        region->url = true;
     }
     bool can_match = false;
     for(size_t i = 0; i < pattern_count; ++i) {
@@ -154,7 +168,7 @@ static gm_scan_status search_candidate(
     if(fgetpos(stream, &resume) != 0) return GM_SCAN_SEEK_ERROR;
     if(fsetpos(stream, &region->checkpoint) != 0) return GM_SCAN_SEEK_ERROR;
     gm_scan_status status = GM_SCAN_OK;
-    decoded_reader reader = {.stream = stream, .remaining = region->length};
+    decoded_reader reader = {.stream = stream, .url = region->url, .remaining = region->length};
     /* Only the small within-chunk displacement is numeric; the absolute
      * position is restored opaquely. Avoid rereading the chunk prefix for
      * every short token in a dense file. */
@@ -184,10 +198,10 @@ restore:
     return status;
 }
 
-gm_scan_status gm_search_base64_regions(
+gm_scan_status gm_search_encoded(
     FILE *stream, const gm_pattern *patterns, size_t pattern_count,
     size_t chunk_size, uint64_t base_offset, gm_base64_match_sink sink,
-    void *context, uint64_t *match_count
+    void *context, uint64_t *match_count, gm_alphabet alphabet
 ) {
     if(match_count != NULL) *match_count = 0;
     if(stream == NULL || patterns == NULL || pattern_count == 0 ||
@@ -220,7 +234,7 @@ gm_scan_status gm_search_base64_regions(
         }
         for(size_t i = 0; i < received; ++i) {
             const uint8_t byte = buffer[i];
-            if(!token_byte(byte)) {
+            if(!gm_token_byte(byte)) {
                 status = search_candidate(stream, &region, patterns, pattern_count,
                                            chunk_size, sink, context, match_count);
                 if(status != GM_SCAN_OK) goto done;
@@ -229,6 +243,8 @@ gm_scan_status gm_search_base64_regions(
             }
             if(!region.active) {
                 region.active = true;
+                region.url = alphabet == GM_URL;
+                region.standard = alphabet == GM_STANDARD;
                 region.invalid = false;
                 region.padded = false;
                 region.used = 0;
@@ -240,14 +256,16 @@ gm_scan_status gm_search_base64_regions(
             }
             ++region.length;
             if(region.invalid) continue;
-            if(region.padded || byte == '-' || byte == '_') {
+            if(byte == '-' || byte == '_') region.url = true;
+            if(byte == '+' || byte == '/') region.standard = true;
+            if(region.padded || (region.standard && region.url)) {
                 region.invalid = true;
                 continue;
             }
             region.quad[region.used++] = byte;
             if(region.used == 4) {
                 uint8_t decoded[3];
-                const size_t length = decode_quad(region.quad, decoded);
+                const size_t length = gm_decode_group(region.quad, 4, decoded, region.url);
                 region.used = 0;
                 if(length == 0) region.invalid = true;
                 else {
@@ -267,4 +285,13 @@ gm_scan_status gm_search_base64_regions(
 done:
     free(buffer);
     return status;
+}
+
+gm_scan_status gm_search_base64_regions(
+    FILE *stream, const gm_pattern *patterns, size_t pattern_count,
+    size_t chunk_size, uint64_t base_offset, gm_base64_match_sink sink,
+    void *context, uint64_t *match_count
+) {
+    return gm_search_encoded(stream, patterns, pattern_count, chunk_size, base_offset,
+                             sink, context, match_count, GM_STANDARD);
 }

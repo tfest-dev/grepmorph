@@ -30,15 +30,18 @@ static void print_usage(FILE *stream, const char *program) {
         "--hex accepts hexadecimal byte pairs, optionally separated by whitespace.\n"
         "--text searches validated UTF-8 text as utf8, utf16-le and utf16-be.\n"
         "--morph NAME selects a representation; repeat for a subset:\n"
-        "  raw, utf8, utf16-le, utf16-be, hex-text, uint8,\n"
+        "  raw, utf8, utf16-le, utf16-be, utf32-le, utf32-be, windows-1252,\n"
+        "  hex-text, hex-space, hex-colon, hex-dash, hex-escaped,\n"
+        "  float32-le, float32-be, float64-le, float64-be, int8, uint8,\n"
+        "  int16-le, int16-be, int32-le, int32-be, int64-le, int64-be,\n"
         "  uint16-le, uint16-be, uint32-le, uint32-be, uint64-le, uint64-be.\n"
         "hex-text encodes query bytes as contiguous hex; only A-F ignore case.\n"
-        "Integer morphs accept unsigned decimal or 0x hex; every width must fit.\n"
-        "--hex may combine with --morph raw and/or --morph hex-text only.\n"
+        "Integers accept decimal or 0x hex. Use -- before negative queries.\n"
+        "--hex and --escaped accept raw and hex storage morphs only.\n"
         "--text cannot combine with --hex or --morph.\n"
         "Text matching is exact: no case folding, normalisation or BOM required.\n"
         "--decode base64 searches selected morphs inside canonical Base64 tokens.\n"
-        "  Contiguous standard alphabet only; no wrapping, URL-safe or nested decoding.\n"
+        "  Use --decode base64url for the URL alphabet and optional padding.\n"
         "  Invalid complete tokens are skipped; valid tokens are reread to search.\n"
         "--json emits versioned JSON Lines matches and a final completion summary.\n"
         "-- ends option parsing, allowing a query beginning with '-'.\n"
@@ -90,6 +93,39 @@ static uint8_t *parse_hex(const char *query, size_t *length) {
     return bytes;
 }
 
+static uint8_t *parse_escaped(const char *query, size_t *length) {
+    if(!*length) return NULL;
+    uint8_t *bytes = malloc(*length);
+    if(!bytes) return NULL;
+    size_t pos = 0;
+    const unsigned char *p = (const unsigned char *)query;
+    while(*p) {
+        if(*p != '\\') {
+            bytes[pos++] = *p++;
+            continue;
+        }
+        switch(*++p) {
+            case '\\': bytes[pos++] = '\\'; break;
+            case '0': bytes[pos++] = 0; break;
+            case 'n': bytes[pos++] = '\n'; break;
+            case 't': bytes[pos++] = '\t'; break;
+            case 'r': bytes[pos++] = '\r'; break;
+            case 'x':
+                if(hex_digit(p[1]) < 0 || hex_digit(p[2]) < 0) goto invalid;
+                bytes[pos++] = (uint8_t)(hex_digit(p[1]) * 16 + hex_digit(p[2]));
+                p += 2;
+                break;
+            default: goto invalid;
+        }
+        ++p;
+    }
+    *length = pos;
+    return bytes;
+invalid:
+    free(bytes);
+    return NULL;
+}
+
 /* Do not let a filename inject terminal control characters into output. */
 static void print_path(FILE *stream, const char *path) {
     for(const unsigned char *p = (const unsigned char *)path; *p != 0; ++p) {
@@ -130,7 +166,7 @@ static void print_json_match(output_context *output, gm_match match,
     fprintf(stdout, "\",\"view\":\"%s\",\"morph\":\"%s\","
             "\"source_offset\":\"0x%016" PRIx64 "\",\"source_length\":\"%" PRIu64 "\","
             "\"match_length\":\"%zu\"",
-            decoded == NULL ? "file" : "base64", gm_morph_name(match.morph),
+            decoded == NULL ? "file" : decoded->url ? "base64url" : "base64", gm_morph_name(match.morph),
             decoded == NULL ? match.offset : decoded->source_offset,
             decoded == NULL ? (uint64_t)match.length : decoded->source_length,
             match.length);
@@ -165,9 +201,9 @@ static void print_decoded_match(const gm_base64_match *match, void *context) {
         return;
     }
     print_path(stdout, output->path);
-    if(fprintf(stdout, ":0x%016" PRIx64 ":base64/%s:decoded=0x%016" PRIx64
+    if(fprintf(stdout, ":0x%016" PRIx64 ":%s/%s:decoded=0x%016" PRIx64
                ":region=0x%016" PRIx64 ":source-length=%" PRIu64 "\n",
-               match->source_offset, gm_morph_name(match->decoded.morph),
+               match->source_offset, match->url ? "base64url" : "base64", gm_morph_name(match->decoded.morph),
                match->decoded.offset, match->region_offset, match->source_length) < 0 ||
        ferror(stdout)) output->output_failed = true;
 }
@@ -194,6 +230,7 @@ static void report_open_error(const char *path, int error) {
 typedef struct {
     const gm_morph_set *morphs;
     bool decode_base64;
+    gm_alphabet alphabet;
     bool json;
     uint64_t match_count;
     bool any_match;
@@ -217,9 +254,9 @@ static bool search_file(const char *path, bool explicit_input, void *context) {
     }
     output_context output = {.path = path, .json = search->json, .output_failed = false};
     uint64_t count = 0;
-    const gm_scan_status status = search->decode_base64 ? gm_search_base64_regions(
+    const gm_scan_status status = search->decode_base64 ? gm_search_encoded(
         stream, search->morphs->patterns, search->morphs->count,
-        GM_DEFAULT_CHUNK_SIZE, 0, print_decoded_match, &output, &count
+        GM_DEFAULT_CHUNK_SIZE, 0, print_decoded_match, &output, &count, search->alphabet
     ) : gm_search_stream_patterns(
         stream, search->morphs->patterns, search->morphs->count,
         GM_DEFAULT_CHUNK_SIZE, 0, print_match, &output, &count
@@ -246,11 +283,13 @@ int gm_cli_run(int argc, char **argv) {
         return 2;
     }
 
+    bool escaped = false;
     bool hex = false;
+    gm_alphabet alphabet = GM_STANDARD;
     bool decode_base64 = false;
     bool json = false;
     bool text = false;
-    unsigned int selection = 0;
+    gm_selection selection = 0;
     bool recursive = false;
     int argument = 1;
     for(; argument < argc && argv[argument][0] == '-'; ++argument) {
@@ -271,19 +310,25 @@ int gm_cli_run(int argc, char **argv) {
             continue;
         }
         if(strcmp(argv[argument], "--decode") == 0 && !decode_base64) {
-            if(argument + 1 >= argc || strcmp(argv[argument + 1], "base64") != 0) {
-                fputs("grepmorph: --decode requires the supported name base64\n", stderr);
+            if(argument + 1 >= argc || (strcmp(argv[argument + 1], "base64") != 0 &&
+               strcmp(argv[argument + 1], "base64url") != 0)) {
+                fputs("grepmorph: --decode requires base64 or base64url\n", stderr);
                 return 2;
             }
             ++argument;
+            alphabet = strcmp(argv[argument], "base64url") == 0 ? GM_URL : GM_STANDARD;
             decode_base64 = true;
             continue;
         }
-        if(strcmp(argv[argument], "--hex") == 0 && !hex && !text) {
+        if(strcmp(argv[argument], "--escaped") == 0 && !hex && !text && !escaped) {
+            escaped = true;
+            continue;
+        }
+        if(strcmp(argv[argument], "--hex") == 0 && !hex && !text && !escaped) {
             hex = true;
             continue;
         }
-        if(strcmp(argv[argument], "--text") == 0 && !hex && !text && selection == 0) {
+        if(strcmp(argv[argument], "--text") == 0 && !hex && !text && !escaped && selection == 0) {
             text = true;
             continue;
         }
@@ -293,19 +338,11 @@ int gm_cli_run(int argc, char **argv) {
                 return 2;
             }
             const char *name = argv[++argument];
-            unsigned int bit = 0;
-            if(strcmp(name, "raw") == 0) bit = GM_SELECT_RAW;
-            else if(strcmp(name, "utf8") == 0) bit = GM_SELECT_UTF8;
-            else if(strcmp(name, "utf16-le") == 0) bit = GM_SELECT_UTF16_LE;
-            else if(strcmp(name, "utf16-be") == 0) bit = GM_SELECT_UTF16_BE;
-            else if(strcmp(name, "hex-text") == 0) bit = GM_SELECT_HEX_TEXT;
-            else if(strcmp(name, "uint8") == 0) bit = GM_SELECT_UINT8;
-            else if(strcmp(name, "uint16-le") == 0) bit = GM_SELECT_UINT16_LE;
-            else if(strcmp(name, "uint16-be") == 0) bit = GM_SELECT_UINT16_BE;
-            else if(strcmp(name, "uint32-le") == 0) bit = GM_SELECT_UINT32_LE;
-            else if(strcmp(name, "uint32-be") == 0) bit = GM_SELECT_UINT32_BE;
-            else if(strcmp(name, "uint64-le") == 0) bit = GM_SELECT_UINT64_LE;
-            else if(strcmp(name, "uint64-be") == 0) bit = GM_SELECT_UINT64_BE;
+            gm_selection bit = 0;
+            for(int i = 0; i < GM_MORPH_COUNT; ++i) {
+                if((GM_SELECT_ALL & GM_BIT(i)) && strcmp(name, gm_morph_name((gm_morph)i)) == 0)
+                    bit = GM_BIT(i);
+            }
             if(bit == 0 || (selection & bit) != 0) {
                 fputs("grepmorph: unsupported or repeated morph; use --help\n", stderr);
                 return 2;
@@ -321,7 +358,7 @@ int gm_cli_run(int argc, char **argv) {
         fputs("grepmorph: unknown, repeated or conflicting option; use --help\n", stderr);
         return 2;
     }
-    if(hex && (selection & ~(GM_SELECT_RAW | GM_SELECT_HEX_TEXT)) != 0) {
+    if((hex || escaped) && (selection & ~(GM_SELECT_RAW | GM_SELECT_HEX)) != 0) {
         fputs("grepmorph: --hex supports only raw and hex-text morphs\n", stderr);
         return 2;
     }
@@ -334,7 +371,14 @@ int gm_cli_run(int argc, char **argv) {
     size_t needle_length = strlen(query);
     uint8_t *owned_needle = NULL;
     const uint8_t *needle = (const uint8_t *)query;
-    if(hex) {
+    if(escaped) {
+        owned_needle = parse_escaped(query, &needle_length);
+        if(!owned_needle) {
+            fputs("grepmorph: invalid escaped query or allocation failure\n", stderr);
+            return 2;
+        }
+        needle = owned_needle;
+    } else if(hex) {
         owned_needle = parse_hex(query, &needle_length);
         if(owned_needle == NULL) {
             fputs("grepmorph: invalid hex query or allocation failure; "
@@ -363,7 +407,7 @@ int gm_cli_run(int argc, char **argv) {
         fputc('\n', stderr);
         return 2;
     }
-    search_context search = {.morphs = &morphs, .decode_base64 = decode_base64, .json = json};
+    search_context search = {.morphs = &morphs, .decode_base64 = decode_base64, .alphabet = alphabet, .json = json};
     for(; argument < argc && !search.output_failed; ++argument) {
         const gm_walk_status status = gm_walk_path(
             argv[argument], recursive, search_file, report_path_error, &search

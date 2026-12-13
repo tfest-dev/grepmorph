@@ -127,7 +127,7 @@ foreach(case
     u16_overflow u32_overflow u64_overflow u64_hex_overflow
     negative positive_sign space float
     exponent separator no_prefix empty_prefix
-    narrow_width_not_omitted widthless_rejected signed_rejected duplicate_morph
+    narrow_width_not_omitted widthless_rejected widthless_signed_rejected duplicate_morph
     hex_integer_conflict integer_hex_conflict hex_unicode_conflict text_integer_conflict
     recursive error_precedence hex_overlap hex_separators_not_ignored
     hex_boundary)
@@ -163,3 +163,14 @@ foreach(case alignment plain_output raw_default no_raw_fallback no_match empty_f
         "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/decode-cli-${case}"
         -P "${CMAKE_CURRENT_SOURCE_DIR}/test_decode_cli.cmake")
 endforeach()
+
+# The executable and C tests have no Python dependency.
+find_package(Python3 3.9 QUIET COMPONENTS Interpreter)
+if(Python3_Interpreter_FOUND)
+    function(grepmorph_acceptance name)
+        add_test(NAME acceptance_${name} COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/acceptance.py" "$<TARGET_FILE:grepmorph>" "${name}")
+        set_tests_properties(acceptance_${name} PROPERTIES TIMEOUT 40)
+    endfunction()
+    grepmorph_acceptance(representations)
+endif()

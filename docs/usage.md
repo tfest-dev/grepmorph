@@ -1,0 +1,30 @@
+# Search reference
+
+By default the query is literal bytes. Use `--` before a negative or dash-leading query.
+`--hex` accepts pairs of hex digits with optional ASCII whitespace. `--escaped` accepts
+literal bytes plus `\\`, `\0`, `\t`, `\n`, `\r` and `\xHH` (exactly two hex digits).
+Both byte input modes support raw and hex storage forms. Quote escapes for your shell.
+
+Repeat **--morph NAME** for a union. Every requested conversion must succeed.
+
+* **raw** matches bytes. **utf8**, **utf16-le**, **utf16-be**, **utf32-le**, **utf32-be**
+  and **windows-1252** take valid UTF-8. Windows-1252 rejects unrepresentable scalars.
+  No BOM, terminator, normalisation, case folding or alignment is assumed.
+  **--text** selects UTF-8 and both UTF-16 orders.
+* **hex-text**, **hex-space**, **hex-colon**, **hex-dash** and **hex-escaped** match
+  literal forms such as `fa0b`, `fa 0b`, `fa:0b`, `fa-0b`, `\xfa\x0b` respectively.
+  Only A–F ignore case. Each separator is exactly one character.
+* **uint8**, **int8**, **uint** or **int** followed by **16**, **32** or **64** and
+  **-le** or **-be** (e.g. **int16-be**) take decimal or 0x-prefixed hexadecimal.
+  Leading zeros remain decimal. Only signed types allow a leading minus. Signed storage
+  uses two's complement. No plus, whitespace, separators or truncation.
+* **float32-le**, **float32-be**, **float64-le**, **float64-be** take finite decimal
+  literals with optional sign, point and e/E exponent. C-locale strtof/strtod round
+  directly to each width. Range errors (including reported underflow) are rejected.
+  Matching compares exact IEEE 754 bits, including the sign of zero. Builds assume
+  binary32/64 with the same byte order as the corresponding integers.
+
+**--decode base64** or **--decode base64url** searches the decoded view alone.
+Tokens are maximal runs of ASCII alphanumerics and the characters + / - _ =.
+Only the selected alphabet is allowed, with zero unused bits and canonical terminal
+padding. URL tokens may also omit padding. Whitespace separates tokens. No nesting.
