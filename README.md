@@ -1,6 +1,6 @@
 # grepmorph
 
-I started grepmorph while investigating old game binaries for The Myth of Soma
+I started grepmorph while investigating old game binaries for an old MMO
 restoration project. I'd have a message in a log, or a number that kept turning
 up, and no idea how it was stored in the file.
 
@@ -97,4 +97,4 @@ rules, limits and platform caveats.
 Luigi Auriemma's [mygrep](https://aluigi.altervista.org/) inspired the idea of
 trying several representations in one search. Grepmorph is a fresh implementation.
 
-A public licence for grepmorph has yet to be chosen.
+This project is licensed under the terms of the MIT license.
