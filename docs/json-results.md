@@ -87,3 +87,13 @@ With positive `--max-gap`, `max_gap` gives the bound and lengths cover the obser
 span, including intervening bytes. `--limit` stops immediately on reaching the cap,
 even if the last result happened to be the final possible match. The summary then
 includes `limited=true` and `complete=false`. Status 0 still indicates a match.
+
+## Conversion records
+
+`--convert --json` emits one `grepmorph.convert.v1` object per selected
+morph, in search order, without a search summary. Each has `morph`, contiguous
+lowercase `hex`, a `decimal` array of byte values and a contiguous `binary`
+string. A single byte adds `byte`. Two, four or eight bytes add `le` and
+`be`. Those objects have decimal strings `signed` and `unsigned`, plus
+`float` as a string for finite four- or eight-byte interpretations.
+Check the exit status before using the output.

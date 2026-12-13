@@ -4,6 +4,8 @@
 #include <errno.h>
 #include <float.h>
 #include <math.h>
+#include <inttypes.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -74,6 +76,37 @@ static gm_morph_status parse_integer(const uint8_t *query, size_t length,
     }
     *value = result;
     return GM_MORPH_OK;
+}
+
+bool gm_parse_uint(const char *text, uint64_t *value) {
+    return parse_integer((const uint8_t *)text, strlen(text), value, NULL) == GM_MORPH_OK;
+}
+
+uint64_t gm_read_bits(const uint8_t *data, size_t n, bool big) {
+    uint64_t value = 0;
+    for(size_t i = 0; i < n; ++i) value = (value << 8) | data[big ? i : n - 1 - i];
+    return value;
+}
+
+gm_number_text gm_format_number(const uint8_t *data, size_t width, bool big) {
+    gm_number_text text = {0};
+    const uint64_t value = gm_read_bits(data, width, big);
+    snprintf(text.natural, sizeof(text.natural), "%" PRIu64, value);
+    if(value & (UINT64_C(1) << (width * 8 - 1))) {
+        uint64_t mask = UINT64_MAX >> (64 - width * 8);
+        snprintf(text.integer, sizeof(text.integer), "-%" PRIu64, (value ^ mask) + 1);
+    } else snprintf(text.integer, sizeof(text.integer), "%" PRIu64, value);
+    if(width == 4) {
+        uint32_t raw = (uint32_t)value;
+        float f;
+        memcpy(&f, &raw, sizeof(f));
+        if(isfinite(f)) snprintf(text.real, sizeof(text.real), "%.9g", (double)f);
+    } else if(width == 8) {
+        double d;
+        memcpy(&d, &value, sizeof(d));
+        if(isfinite(d)) snprintf(text.real, sizeof(text.real), "%.17g", d);
+    }
+    return text;
 }
 
 /* Decode one scalar, accepting only shortest-form UTF-8, never surrogates.

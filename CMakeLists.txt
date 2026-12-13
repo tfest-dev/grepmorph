@@ -15,6 +15,7 @@ add_library(grepmorph_core
     src/base64.c
     src/evidence.c
     src/inspect.c
+    src/convert.c
     src/search.c
     src/file_search.c
     src/walk.c

@@ -31,6 +31,61 @@ class Acceptance(unittest.TestCase):
         self.assertEqual(rows[-1]['exit_code'], code)
         return rows
 
+    def conversion(self):
+        def convert(*args, code=0):
+            p = subprocess.run([PROGRAM, '--convert', *args], capture_output=True, timeout=5)
+            self.assertEqual(p.returncode, code, (args, p.stderr))
+            if code:
+                self.assertFalse(p.stdout)
+            return p.stdout
+
+        data = bytes(range(256))
+        row = json.loads(convert('--json', '--hex', data.hex()))
+        self.assertEqual(row['schema'], 'grepmorph.convert.v1')
+        self.assertEqual(row['decimal'], list(data))
+        self.assertEqual(row['binary'], ''.join(f'{b:08b}' for b in data))
+        for mode, value in [('--decimal', ' '.join(map(str, row['decimal']))),
+                            ('--binary', row['binary']), ('--hex', row['hex'])]:
+            self.assertEqual(convert('--raw-output', mode, value), data)
+        self.assertEqual(convert('--binary', '--raw-output', '01001000 01101001'), b'Hi')
+        self.assertEqual(convert('--raw-output', '--escaped', r'A\0\n\xff'), b'A\0\n\xff')
+        self.assertIn(b'ASCII    Hi', convert('--hex', '4869'))
+        self.assertEqual(convert('--raw-output', '--morph', 'utf16-be', 'Hi'), 'Hi'.encode('utf-16be'))
+        self.assertEqual(convert('--raw-output', '--hex', '--morph', 'hex-colon', '00FF'), b'00:ff')
+        for bits in (8, 16, 32, 64):
+            for short, order in [('le', 'little'), ('be', 'big')]:
+                for signed in (False, True):
+                    morph = ('int' if signed else 'uint') + str(bits)
+                    if bits > 8:
+                        morph += '-' + short
+                    bound = 1 << (bits - int(signed))
+                    low = -bound if signed else 0
+                    for value in (low, bound - 1, 42):
+                        row = json.loads(convert('--json', '--morph', morph, '--', str(value)))
+                        self.assertEqual(row['hex'], value.to_bytes(bits//8, order, signed=signed).hex())
+                        key = 'byte' if bits == 8 else short
+                        self.assertEqual(row[key]['signed' if signed else 'unsigned'], str(value))
+                    for value in (low - 1, bound):
+                        convert('--morph', morph, '--', str(value), code=2)
+        for suffix, order in (('be', '>'), ('le', '<')):
+            for bits, fmt in ((32, 'f'), (64, 'd')):
+                morph = f'float{bits}-{suffix}'
+                for value in (-0.0, 123.45):
+                    row = json.loads(convert('--json', '--morph', morph, '--', str(value)))
+                    expected = struct.pack(order + fmt, value)
+                    self.assertEqual(bytes.fromhex(row['hex']), expected)
+                    self.assertEqual(convert('--raw-output', '--morph', morph, '--',
+                                             row[suffix]['float']), expected)
+        rows = [json.loads(line) for line in convert('--json', '--number', '12000').splitlines()]
+        self.assertEqual([r['hex'] for r in rows[:2]], ['e02e', '2ee0'])
+        for args in [(), ('',), ('a', 'path'), ('--raw-output', '--text', 'A'),
+                     ('--json', '--raw-output', 'A'), ('--limit', '1', 'A'),
+                     ('--binary', '101'), ('--binary', '01010002'), ('--binary', ' '),
+                     ('--decimal', '256'), ('--decimal', '0 -1'), ('--decimal', '1,2'),
+                     ('--decimal', '--binary', '00000000'), ('--hex', '0'),
+                     ('--morph', 'float32-le', '1e100'), ('--number', '18446744073709551616')]:
+            convert(*args, code=2)
+
     def representations(self):
         def check(data, *args):
             self.file.write_bytes(b'|' * 65535 + data)

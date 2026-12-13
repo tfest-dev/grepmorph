@@ -52,6 +52,15 @@ typedef enum {
     GM_MORPH_UNREPRESENTABLE
 } gm_morph_status;
 
+bool gm_parse_uint(const char *text, uint64_t *value);
+uint64_t gm_read_bits(const uint8_t *data, size_t width, bool big);
+/* Print one exact-width word as signed/unsigned decimal and, when finite,
+ * a floating-point value. The caller supplies 1, 2, 4 or 8 bytes. */
+typedef struct {
+    char natural[24], integer[24], real[32];
+} gm_number_text;
+gm_number_text gm_format_number(const uint8_t *data, size_t width, bool big);
+
 bool gm_decode_scalar(const uint8_t *data, size_t remaining, uint32_t *scalar, size_t *used);
 
 /* Compile a non-empty byte range in enum order. All selected conversions must

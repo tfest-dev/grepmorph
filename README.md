@@ -43,6 +43,14 @@ If you're just looking around, `--inspect` shows a slice of the file, possible
 strings and encoded data. Give it an offset to see what the bytes there would
 mean as different kinds of numbers.
 
+Sometimes I just want to see what a number looks like on disk. These two
+commands show the same bytes, `e0 2e`. Neither needs a file.
+
+```sh
+./build/grepmorph --convert --morph uint16-le 12000
+./build/grepmorph --convert --binary '11100000 00101110'
+```
+
 ## Try it on a file in this repository
 
 ```sh

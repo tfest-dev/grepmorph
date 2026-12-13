@@ -4,36 +4,8 @@
 #include "morph.h"
 
 #include <inttypes.h>
-#include <math.h>
 #include <stdlib.h>
 #include <string.h>
-
-static bool number(const char *s, uint64_t *result) {
-    unsigned int base = 10;
-    if(*s == '0' && (s[1] == 'x' || s[1] == 'X')) {
-        s += 2;
-        base = 16;
-    }
-    if(!*s) return false;
-    uint64_t value = 0;
-    for(; *s; ++s) {
-        unsigned int d;
-        if(*s >= '0' && *s <= '9') d = (unsigned int)(*s - '0');
-        else if(*s >= 'a' && *s <= 'f') d = (unsigned int)(*s - 'a') + 10;
-        else if(*s >= 'A' && *s <= 'F') d = (unsigned int)(*s - 'A') + 10;
-        else return false;
-        if(d >= base || value > (UINT64_MAX - d) / base) return false;
-        value = value * base + d;
-    }
-    *result = value;
-    return true;
-}
-
-static uint64_t bits(const uint8_t *data, size_t n, bool big) {
-    uint64_t value = 0;
-    for(size_t i = 0; i < n; ++i) value = (value << 8) | data[big ? i : n - 1 - i];
-    return value;
-}
 
 static const char *signature(const uint8_t *data, size_t n) {
     if(n >= 8 && !memcmp(data, "\x89PNG\r\n\x1a\n", 8)) return "PNG signature";
@@ -41,9 +13,9 @@ static const char *signature(const uint8_t *data, size_t n) {
     if(n >= 4 && !memcmp(data, "PK\x03\x04", 4)) return "ZIP local header signature";
     if(n >= 2 && !memcmp(data, "MZ", 2)) {
         if(n >= 64) {
-            uint64_t off = bits(data + 60, 4, false);
+            uint64_t off = gm_read_bits(data + 60, 4, false);
             if(off >= 64 && off <= n - 24 && !memcmp(data + off, "PE\0\0", 4))
-                return bits(data + off + 4, 2, false) == 0x14c ?
+                return gm_read_bits(data + off + 4, 2, false) == 0x14c ?
                        "PE signature, x86 machine" : "PE signature";
         }
         return "MZ signature";
@@ -69,23 +41,10 @@ static void numbers(const uint8_t *data, size_t n) {
     puts("Possible numbers at the selected offset");
     for(size_t width = 1; width <= 8 && width <= n; width *= 2) {
         for(int order = 0; order < (width == 1 ? 1 : 2); ++order) {
-            uint64_t value = bits(data, width, order != 0);
-            printf("  %zu-bit %s  unsigned %" PRIu64 "  signed ", width * 8,
-                   width == 1 ? "" : order ? "BE" : "LE", value);
-            if(value & (UINT64_C(1) << (width * 8 - 1))) {
-                uint64_t mask = UINT64_MAX >> (64 - width * 8);
-                printf("-%" PRIu64, (value ^ mask) + 1);
-            } else printf("%" PRIu64, value);
-            if(width == 4) {
-                uint32_t raw = (uint32_t)value;
-                float f;
-                memcpy(&f, &raw, sizeof(f));
-                if(isfinite(f)) printf("  float %.9g", (double)f);
-            } else if(width == 8) {
-                double d;
-                memcpy(&d, &value, sizeof(d));
-                if(isfinite(d)) printf("  float %.17g", d);
-            }
+            gm_number_text value = gm_format_number(data, width, order != 0);
+            printf("  %zu-bit %s  unsigned %s  signed %s", width * 8,
+                   width == 1 ? "" : order ? "BE" : "LE", value.natural, value.integer);
+            if(*value.real) printf("  float %s", value.real);
             putchar('\n');
         }
     }
@@ -97,10 +56,10 @@ static bool character(const uint8_t *p, size_t n, int form, uint32_t *cp, size_t
     } else {
         if(n < 2) return false;
         *used = 2;
-        *cp = (uint32_t)bits(p, 2, form == 2);
+        *cp = (uint32_t)gm_read_bits(p, 2, form == 2);
         if(*cp >= 0xd800 && *cp <= 0xdfff) {
             if(*cp >= 0xdc00 || n < 4) return false;
-            uint32_t low = (uint32_t)bits(p + 2, 2, form == 2);
+            uint32_t low = (uint32_t)gm_read_bits(p + 2, 2, form == 2);
             if(low < 0xdc00 || low > 0xdfff) return false;
             *cp = 0x10000 + ((*cp - 0xd800) << 10) + low - 0xdc00;
             *used = 4;
@@ -191,13 +150,13 @@ int gm_inspect(int argc, char **argv) {
         if(!strcmp(arg, "--")) break;
         if(i == argc) goto invalid;
         if(!strcmp(arg, "--offset") && !at) {
-            if(!number(argv[i++], &offset)) goto invalid;
+            if(!gm_parse_uint(argv[i++], &offset)) goto invalid;
             at = true;
         } else if(!strcmp(arg, "--length") && !length_set) {
-            if(!number(argv[i++], &requested) || !requested || requested > 65536) goto invalid;
+            if(!gm_parse_uint(argv[i++], &requested) || !requested || requested > 65536) goto invalid;
             length_set = true;
         } else if(!strcmp(arg, "--limit") && !limit_set) {
-            if(!number(argv[i++], &limit) || !limit || limit > 32) goto invalid;
+            if(!gm_parse_uint(argv[i++], &limit) || !limit || limit > 32) goto invalid;
             limit_set = true;
         } else goto invalid;
     }

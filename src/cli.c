@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "inspect.h"
+#include "convert.h"
 #include "cli.h"
 #include "evidence.h"
 #include "base64.h"
@@ -31,9 +32,12 @@ static void print_usage(FILE *stream, const char *program) {
         "Representation-aware binary search.\n\n"
         "Usage:\n"
         "  %s [options] [--] <query> <path> ...\n"
+        "  %s --convert [--binary|--decimal|--hex|--escaped] [--morph NAME] [--json|--raw-output] VALUE\n"
         "  %s --inspect [--offset N] [--length N] [--limit N] FILE\n"
         "  %s --help\n"
         "  %s --version\n\n"
+        "--convert shows query bytes without searching. --binary takes whole octets,\n"
+        "--decimal takes space-separated bytes. --raw-output writes one morph verbatim.\n"
         "By default queries are literal bytes. Use --escaped for \\xHH, \\0, \\n, \\r, \\t, \\\\.\n"
         "--auto searches text and hex forms in the file and decoded Base64.\n"
         "--number chooses fitting integer widths or decimal float formats.\n"
@@ -63,7 +67,7 @@ static void print_usage(FILE *stream, const char *program) {
         "Hidden files are included; no ignore rules are applied.\n\n"
         "Output: file:0x<16-digit byte offset>:<morph>\n"
         "Exit codes: 0 = matches, 1 = no matches, 2 = invalid input or I/O error.\n",
-        GREPMORPH_VERSION, program, program, program, program
+        GREPMORPH_VERSION, program, program, program, program, program
     );
 }
 
@@ -79,31 +83,59 @@ static bool hex_space(unsigned char character) {
            character == '\n' || character == '\v' || character == '\f';
 }
 
-static uint8_t *parse_hex(const char *query, size_t *length) {
-    size_t digits = 0;
-    for(const unsigned char *p = (const unsigned char *)query; *p != 0; ++p) {
+/* A bit string and a hex string differ only in digit width. */
+static uint8_t *parse_digits(const char *query, size_t *length, bool binary) {
+    unsigned bits = binary ? 1u : 4u;
+    size_t digits = 0, written = 0;
+    uint8_t *bytes = malloc(*length);
+    if(!bytes) return NULL;
+    unsigned value = 0;
+    for(const unsigned char *p = (const unsigned char *)query; *p; ++p) {
         if(hex_space(*p)) continue;
-        if(hex_digit(*p) < 0) return NULL;
-        ++digits;
-    }
-    if(digits == 0 || digits % 2 != 0) return NULL;
-
-    uint8_t *bytes = malloc(digits / 2);
-    if(bytes == NULL) return NULL;
-    size_t written = 0;
-    int high = -1;
-    for(const unsigned char *p = (const unsigned char *)query; *p != 0; ++p) {
-        if(hex_space(*p)) continue;
-        const int digit = hex_digit(*p);
-        if(high < 0) {
-            high = digit;
-        } else {
-            bytes[written++] = (uint8_t)(high * 16 + digit);
-            high = -1;
+        int digit = hex_digit(*p);
+        if(digit < 0 || (binary && digit > 1)) {
+            free(bytes);
+            return NULL;
         }
+        value = (value << bits) | (unsigned)digit;
+        if(++digits == 8u / bits) {
+            bytes[written++] = (uint8_t)value;
+            value = 0;
+            digits = 0;
+        }
+    }
+    if(!written || digits) {
+        free(bytes);
+        return NULL;
     }
     *length = written;
     return bytes;
+}
+
+static uint8_t *parse_decimal(const char *query, size_t *length) {
+    size_t written = 0;
+    uint8_t *bytes = malloc(*length);
+    if(!bytes) return NULL;
+    const unsigned char *p = (const unsigned char *)query;
+    while(*p) {
+        if(hex_space(*p)) {
+            ++p;
+            continue;
+        }
+        unsigned value = 0;
+        while(*p && !hex_space(*p)) {
+            if(*p < '0' || *p > '9') goto invalid;
+            value = value * 10 + (unsigned)(*p++ - '0');
+            if(value > 255) goto invalid;
+        }
+        bytes[written++] = (uint8_t)value;
+    }
+    if(!written) goto invalid;
+    *length = written;
+    return bytes;
+invalid:
+    free(bytes);
+    return NULL;
 }
 
 static uint8_t *parse_escaped(const char *query, size_t *length) {
@@ -360,6 +392,7 @@ int gm_cli_run(int argc, char **argv) {
     }
 
     if(!strcmp(argv[1], "--inspect")) return gm_inspect(argc - 2, argv + 2);
+    bool convert = false, raw_output = false, binary = false, decimal = false;
     bool automatic = false, number = false, gap_set = false;
     uint64_t gap = 0, limit = 0;
     bool readable = false, context_set = false;
@@ -385,6 +418,22 @@ int gm_cli_run(int argc, char **argv) {
         if(strcmp(argv[argument], "--version") == 0) {
             puts(GREPMORPH_VERSION);
             return fflush(stdout) == 0 ? 0 : 2;
+        }
+        if(!strcmp(argv[argument], "--convert") && !convert) {
+            convert = true;
+            continue;
+        }
+        if(!strcmp(argv[argument], "--raw-output") && !raw_output) {
+            raw_output = true;
+            continue;
+        }
+        if(!strcmp(argv[argument], "--binary") && !binary) {
+            binary = true;
+            continue;
+        }
+        if(!strcmp(argv[argument], "--decimal") && !decimal) {
+            decimal = true;
+            continue;
         }
         if(strcmp(argv[argument], "--auto") == 0 && !automatic) {
             automatic = true;
@@ -475,20 +524,28 @@ int gm_cli_run(int argc, char **argv) {
         return 2;
     }
     readable = readable || context_set;
+    if((convert && (recursive || limit || gap_set || readable || decode_base64 ||
+                    (json && raw_output) || argc - argument != 1)) ||
+       (!convert && (raw_output || decimal || binary)) ||
+       ((binary || decimal) && ((binary && decimal) || hex || escaped || text))) {
+        fputs("grepmorph: --convert takes one value and no search options or paths\n", stderr);
+        return 2;
+    }
+    const bool byte_input = hex || escaped || binary || decimal;
     if(json && readable) {
         fputs("grepmorph: choose --json or readable context\n", stderr);
         return 2;
     }
-    if((automatic || number) && ((automatic && number) || selection || text || hex ||
-       escaped || (automatic && decode_base64))) {
+    if((automatic || number) && ((automatic && number) || selection || text || byte_input ||
+        (automatic && decode_base64))) {
         fputs("grepmorph: conflicting preset and representation options\n", stderr);
         return 2;
     }
-    if((hex || escaped) && (selection & ~(GM_SELECT_RAW | GM_SELECT_HEX)) != 0) {
+    if(byte_input && (selection & ~(GM_SELECT_RAW | GM_SELECT_HEX)) != 0) {
         fputs("grepmorph: byte input supports only raw and hex-text storage forms\n", stderr);
         return 2;
     }
-    if(argc - argument < 2) {
+    if(!convert && argc - argument < 2) {
         fputs("grepmorph: provide a nonempty query and at least one path\n", stderr);
         return 2;
     }
@@ -504,8 +561,16 @@ int gm_cli_run(int argc, char **argv) {
             return 2;
         }
         needle = owned_needle;
+    } else if(binary || decimal) {
+        owned_needle = binary ? parse_digits(query, &needle_length, true) :
+                                parse_decimal(query, &needle_length);
+        if(!owned_needle) {
+            fputs("grepmorph: expected complete binary octets or decimal bytes 0..255\n", stderr);
+            return 2;
+        }
+        needle = owned_needle;
     } else if(hex) {
-        owned_needle = parse_hex(query, &needle_length);
+        owned_needle = parse_digits(query, &needle_length, false);
         if(owned_needle == NULL) {
             fputs("grepmorph: invalid hex query or allocation failure; "
                   "provide a nonempty, even number of hex digits\n", stderr);
@@ -540,6 +605,11 @@ int gm_cli_run(int argc, char **argv) {
         }
         fputc('\n', stderr);
         return 2;
+    }
+    if(convert) {
+        int status = gm_convert(&morphs, json, raw_output);
+        gm_morph_set_free(&morphs);
+        return status;
     }
     if((automatic || number) && !readable) {
         fputs("Selected", stderr);

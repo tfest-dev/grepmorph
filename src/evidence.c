@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "evidence.h"
+#include "morph.h"
 
 #include <inttypes.h>
 #include <stdlib.h>
@@ -88,9 +89,7 @@ static void wide_preview(const gm_match *m, const uint8_t *data, size_t left, si
             fputs("...", stdout);
             i = end - width;
         } else {
-            uint32_t unit = 0;
-            for(size_t j = 0; j < width; ++j)
-                unit = (unit << 8) | data[i + (big ? j : width - 1 - j)];
+            uint64_t unit = gm_read_bits(data + i, width, big);
             putchar(unit >= 32 && unit <= 126 ? (int)unit : '.');
         }
         if(i + width == end) putchar(']');

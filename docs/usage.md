@@ -29,6 +29,27 @@ Tokens are maximal runs of ASCII alphanumerics and the characters + / - _ =.
 Only the selected alphabet is allowed, with zero unused bits and canonical terminal
 padding. URL tokens may also omit padding. Whitespace separates tokens. No nesting.
 
+## Converting a value
+
+`--convert [options] [--] VALUE` takes exactly one nonempty argument. The
+default is raw argument bytes. Use the same `--morph`, `--number`, `--auto`
+or `--text` selections as a search. Only the query is compiled. No file,
+Base64 decoding, traversal, context or search limits are involved.
+
+Besides `--hex` and `--escaped`, conversion accepts `--binary` (0/1 digits,
+most significant bit first, ignoring ASCII whitespace, complete bytes only)
+and `--decimal` (ASCII whitespace between unsigned decimal bytes, 0 to 255).
+Choose one byte input and raw or hex storage. For a single larger decimal
+value choose a numeric morph, e.g. `--convert --morph int32-be -- -300`.
+
+Each result shows printable ASCII (dots for other bytes), hex, decimal bytes
+and bits. Exactly 1, 2, 4 or 8 bytes also show whole-word interpretations,
+including both byte orders where distinct and finite floats for 4 or 8 bytes.
+Use `--raw-output` for one exact representation without a newline, e.g.
+`grepmorph --convert --raw-output --hex '48 69'` writes Hi. Raw output
+can contain control bytes. Use a pipe or a fresh destination for binary data.
+Choose raw output or JSON, never both. Exit 0 means success and 2 means error.
+
 ## Presets and limits
 
 `--auto` selects UTF-8, both UTF-16 and UTF-32 orders, Windows-1252 when
