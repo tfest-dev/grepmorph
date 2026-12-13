@@ -1,4 +1,4 @@
-foreach(target test_search test_stream test_walk test_morph test_multi_stream test_text_cli test_hex_numeric)
+foreach(target test_search test_stream test_walk test_morph test_multi_stream test_text_cli test_hex_numeric test_base64)
     add_executable(${target} ${target}.c)
     target_link_libraries(${target} PRIVATE grepmorph_core)
     grepmorph_set_warnings(${target})
@@ -137,4 +137,29 @@ foreach(case
         "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/values-${case}"
         "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
         -P "${CMAKE_CURRENT_SOURCE_DIR}/test_values.cmake")
+endforeach()
+
+set(base64_cases vectors alignment binary boundaries overlap long_pattern invalid_tokens
+    case_sensitive mixed_patterns comparison source_mapping high_offsets offset_overflow
+    current_position no_sink invalid_arguments differential dense_tokens decoded_boundary)
+if(UNIX)
+    list(APPEND base64_cases nonseekable)
+endif()
+foreach(case IN LISTS base64_cases)
+    add_test(NAME base64_${case} COMMAND test_base64 ${case}
+        "${CMAKE_CURRENT_BINARY_DIR}/base64-${case}.bin")
+    set_tests_properties(base64_${case} PROPERTIES TIMEOUT 60)
+endforeach()
+
+foreach(case alignment plain_output raw_default no_raw_fallback no_match empty_file
+    invalid_suffix padding_required nonzero_pad_bits no_wrapping no_urlsafe_salvage
+    no_prefix_salvage no_case_folding text numeric hex_query hex_text identical_morphs
+    overlaps multiple_tokens invalid_then_valid source_boundary recursive error_precedence
+    missing_file path_spaces json_flag_order missing_decoder unknown_decoder duplicate_decoder
+    duplicate_json decoder_is_not_morph)
+    add_test(NAME decode_cli_${case} COMMAND ${CMAKE_COMMAND}
+        "-DPROGRAM=$<TARGET_FILE:grepmorph>"
+        "-DCASE=${case}"
+        "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/decode-cli-${case}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/test_decode_cli.cmake")
 endforeach()

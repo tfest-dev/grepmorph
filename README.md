@@ -7,7 +7,8 @@ representations instead of trying to guess how that value was stored.
 
 ## Status
 
-Raw, text, hex-text and unsigned integer searches plus recursive discovery are implemented:
+Raw, text, hex-text and unsigned integer searches, Base64 decoded views, JSON output
+and recursive discovery are implemented:
 
 - a C17 build with CMake;
 - a typed morph model and exact, case-sensitive byte matcher;
@@ -17,7 +18,9 @@ Raw, text, hex-text and unsigned integer searches plus recursive discovery are i
 - validated UTF-8 text with genuine UTF-16LE/BE conversion, including surrogate pairs;
 - contiguous hex-text with an explicit ASCII A-F-only comparison rule;
 - unsigned 8/16/32/64-bit integer morphs with checked parsing and explicit byte order;
-- reusable query morphs searched together in one file pass;
+- reusable query morphs searched together in one pass per searched byte view;
+- canonical contiguous Base64-region decode-and-search with mapped source spans;
+- versioned JSON Lines results and an explicit completion summary;
 - bounded, chunked file input with cross-boundary and overlapping matches;
 - 64-bit absolute offsets and morph-labelled results;
 - error reporting with nonzero exit status for incomplete searches;
@@ -26,7 +29,9 @@ Raw, text, hex-text and unsigned integer searches plus recursive discovery are i
 
 The operational morphs are **raw, utf8, utf16-le, utf16-be, hex-text, uint8,
 uint16-le, uint16-be, uint32-le, uint32-be, uint64-le and uint64-be**.
-Base64 and gap-search strategies remain unimplemented. Widthless `uint-le` and `uint-be`
+Base64 is a decoded view (`--decode base64`), not a query morph; gap searching remains
+unimplemented. The old `base64-decoded` label is reserved, not a CLI selection.
+Widthless `uint-le` and `uint-be`
 identifiers remain reserved; they are not accepted as CLI selections.
 Directories require `-r`; explicitly named special files are rejected.
 
@@ -42,6 +47,8 @@ Directories require `-r`; explicitly named special files are rejected.
 ./build/grepmorph --morph hex-text 'DRAGONCAT' data.bin
 ./build/grepmorph --hex --morph hex-text 'FD B1 04 00 00 01' capture.txt
 ./build/grepmorph --morph uint16-le --morph uint16-be 12000 data.bin
+./build/grepmorph --decode base64 --text 'DRAGONCAT' encoded.bin
+./build/grepmorph --json --decode base64 abc tests/fixtures/base64-mixed.bin
 ./build/grepmorph -- '-query-starting-with-a-dash' example.bin
 ```
 
@@ -99,7 +106,7 @@ be rejected or already altered before the CLI sees it. The portable C API accept
 UTF-8 byte ranges (including embedded NUL); a Unicode-native Windows input/path layer is
 separate work. No change to the C locale is used to guess the query's encoding.
 
-Every hit is a byte offset from the start of the file, including overlapping hits:
+Without a decoded view, every hit is a byte offset from the start of the file, including overlapping hits:
 
 ```text
 example.bin:0x0000000000000012:raw
@@ -117,8 +124,8 @@ file errors or output errors. An error takes precedence over any matches already
 `--help` and `--version` return `0` on success. Process termination by operating-system
 signals retains its normal behaviour (for example, a broken Unix pipe can raise `SIGPIPE`).
 
-Morphs are compiled once per query and reused for every file. All selected morphs share
-one file read pass; hits within each file are ordered by byte offset, then by fixed morph
+Morphs are compiled once per query and reused for every file. Ordinary file-view searches
+share one file read pass; hits within each file are ordered by byte offset, then by fixed morph
 order (`raw`, `utf8`, `utf16-le`, `utf16-be`, `hex-text`, `uint8`, then 16/32/64-bit
 integers with LE before BE), independently of chunk sizes or option order.
 The input buffer uses 64 KiB plus `longest morph length - 1` overlap bytes, not the whole file.
@@ -181,6 +188,71 @@ forms, and LE/BE forms can have identical bytes (for example, zero). Each select
 gets its own result; matches are evidence of bytes, not proof of an integer field boundary.
 Signed integers, floats, varints and automatic width inference are not implemented.
 
+### Base64 decoded views
+
+`--decode base64` searches the selected query morphs **inside decoded candidate tokens**,
+not their raw/encoded file bytes. It composes with `--text`, `--hex`, explicit `--morph`
+selection, recursion and JSON. Without morph options it searches literal query bytes inside
+the decoded view. Existing commands without `--decode` keep their behaviour.
+
+```sh
+./build/grepmorph --decode base64 abc tests/fixtures/base64-mixed.bin
+./build/grepmorph --decode base64 --morph uint16-be 12000 tests/fixtures/base64-mixed.bin
+./build/grepmorph --decode base64 --hex '00 ff 00' encoded.bin
+```
+
+The first command finds `abc` after two decoded bytes of prefix data. The hit is not
+found by looking for `Base64("abc")` in the file. Human-readable output is:
+
+```text
+tests/fixtures/base64-mixed.bin:0x0000000000000001:base64/raw:decoded=0x0000000000000002:region=0x0000000000000001:source-length=8
+```
+
+The main offset is the start of the **covering encoded quantum** in the file. `decoded`
+is the match's byte offset within the decoded token. `region` identifies the token start;
+`source-length` covers full four-character encoding groups, including padding where present.
+The matched length and complete region length are also available in JSON.
+
+Scope is deliberately explicit:
+
+- Search maximal contiguous runs of the standard Base64 alphabet plus `=`. Entire tokens
+  must have complete groups of four, correctly placed terminal padding and zero unused bits.
+  Invalid tokens are discarded, including any otherwise valid-looking prefix. These rules
+  follow the canonical standard alphabet in [RFC 4648, sections 3–4](https://www.rfc-editor.org/rfc/rfc4648).
+- Whitespace and other non-token bytes are boundaries, not ignored characters. No MIME
+  line joining, missing required padding, URL-safe alphabet or nested decoding is supported.
+  `-` and `_` poison a whole candidate rather than allowing partial URL-safe token matches.
+- Recognition is heuristic. Ordinary words can form valid tokens, and alphabet characters
+  adjacent to encoded data can change its boundaries. Do not infer an encoding or code/data
+  classification from a match. Explicit enclosing-format parsing is not implemented.
+
+Each token is validated before any of its matches are emitted. Valid tokens are reread to
+decode/search; this uses a seekable regular file and bounded buffers rather than retaining
+an entire token or an unbounded collection of pending matches. This is **not** a one-read-pass
+claim for Base64. Memory is proportional to the read chunk and longest query morph, not token
+or file length. All selected morphs share the decoded pass. Ordering is by token, decoded
+byte offset, then fixed morph order.
+
+Input mutation during those passes can invalidate results; observed reread errors produce
+exit 2, but changing valid bytes is not guaranteed to be detected. The scanner does not lock
+or snapshot files. The stream API uses opaque saved absolute positions and 64-bit relative
+seeks, preserving the existing large-offset design.
+
+### JSON output and automation
+
+Use `--json` to emit JSON Lines match records followed by a completion summary. Results
+identify the file or decoded view, the morph, exact source coordinates, and decoded coordinates
+where applicable. Offset/size/count fields are strings; path bytes are preserved in `path_hex`.
+
+```sh
+./build/grepmorph --json -r --text 'DRAGONCAT' data/ > matches.jsonl
+```
+
+Consumers must check the process exit status **and** final summary. An interrupted/erroring
+search can have useful partial hits without being complete. Diagnostics stay on stderr.
+See [the v1 result contract](docs/json-results.md) for field definitions, path encoding,
+source-span mapping and completion rules.
+
 ### Directory traversal policy
 
 Use `-r` or `--recursive` before the query to enable directory searching. Without it,
@@ -228,7 +300,7 @@ The morph pipeline supports, or is planned to support, these search strategies:
 - bounded ordered-gap matching for intentionally sparse data.
 
 Matches should retain the representation that produced them and expose stable offsets plus useful
-context. Structured JSON output can layer on later.
+context. Structured JSON output is now available; richer byte context can layer on later.
 
 ## Build
 
@@ -290,6 +362,12 @@ long patterns, recursive searches and pre-scan rejection. API callers now initia
 `gm_pattern.comparison` field explicitly; its zero value is `GM_COMPARE_EXACT`.
 `gm_search_exact` and the single-pattern stream wrapper remain exact regardless of label.
 
+The Base64/JSON tests check RFC vectors, all prefix alignments, binary bytes, invalid entire
+candidates, source-span arithmetic, differing morphs, tiny read chunks, decoded 64 KiB boundaries,
+large offsets and option/completion handling. Independent reference checks compare against
+Python's strict Base64 decoder plus canonical re-encoding. These are correctness tests, not
+source-reconstruction benchmarks or proof of universal encoding detection.
+
 ### Platform and CI notes
 
 The Windows failure was in the CLI test fixtures: out-of-range `(char)0xED`-style
@@ -312,9 +390,8 @@ cross-platform CI execution; a successful Linux run does not validate Darwin or 
 
 ## Next implementation steps
 
-1. Base64-region decode-and-search rather than encoded-query substring matching.
-2. Contextual and JSON result output.
-3. Explicit `--max-gap N` ordered sparse matching.
+1. Contextual byte output and explicit `--max-gap N` ordered sparse matching.
+2. Further decoded formats only with explicit framing and comparison semantics.
 
 A Unicode-native Windows argument/path layer remains a documented portability gap.
 

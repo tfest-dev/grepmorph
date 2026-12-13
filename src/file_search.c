@@ -1,4 +1,5 @@
 #include "file_search.h"
+#include "reader.h"
 
 #include <errno.h>
 #include <stdlib.h>
@@ -20,13 +21,13 @@ _Static_assert(SIZE_MAX <= UINT64_MAX, "size_t must fit in uint64_t");
 /* Delay starts in the final longest-pattern-minus-one bytes until the next
  * read. At EOF, flush the tail against shorter patterns too. This avoids both
  * duplicate short-pattern hits and chunk-dependent result ordering. */
-gm_scan_status gm_search_stream_patterns(
-    FILE *stream, const gm_pattern *patterns, size_t pattern_count,
+gm_scan_status gm_search_reader_patterns(
+    gm_read_fn read, void *reader_context, const gm_pattern *patterns, size_t pattern_count,
     size_t chunk_size, uint64_t base_offset, gm_match_sink sink,
     void *context, uint64_t *match_count
 ) {
     if(match_count != NULL) *match_count = 0;
-    if(stream == NULL || patterns == NULL || pattern_count == 0 ||
+    if(read == NULL || patterns == NULL || pattern_count == 0 ||
        chunk_size == 0 || match_count == NULL) return GM_SCAN_INVALID_ARGUMENT;
     size_t longest = 0;
     for(size_t i = 0; i < pattern_count; ++i) {
@@ -45,7 +46,18 @@ gm_scan_status gm_search_stream_patterns(
     uint64_t consumed = 0;
     gm_scan_status status = GM_SCAN_OK;
     for(;;) {
-        const size_t received = fread(buffer + carry, 1, chunk_size, stream);
+        size_t received = 0;
+        bool final = false;
+        gm_scan_status read_status = read(reader_context, buffer + carry, chunk_size,
+                                         &received, &final);
+        if(received > chunk_size) {
+            status = GM_SCAN_INVALID_ARGUMENT;
+            break;
+        }
+        if(received == 0 && !final && read_status == GM_SCAN_OK) {
+            read_status = GM_SCAN_IO_ERROR;
+        }
+        if(read_status != GM_SCAN_OK) final = true;
         if(received != 0 &&
            ((uint64_t)received > UINT64_MAX - consumed ||
             base_offset > UINT64_MAX - (consumed + (uint64_t)received - 1))) {
@@ -53,7 +65,6 @@ gm_scan_status gm_search_stream_patterns(
             break;
         }
         const size_t available = carry + received;
-        const bool final = received == 0 || feof(stream) || ferror(stream);
         const size_t ready = final ? available :
                              (available >= longest ? available - longest + 1 : 0);
         /* Addition in this order avoids overflow when base_offset + consumed
@@ -79,7 +90,7 @@ gm_scan_status gm_search_stream_patterns(
         }
         consumed += (uint64_t)received;
         if(final) {
-            if(ferror(stream)) status = GM_SCAN_IO_ERROR;
+            status = read_status;
             break;
         }
         carry = available - ready;
@@ -88,6 +99,27 @@ gm_scan_status gm_search_stream_patterns(
 done:
     free(buffer);
     return status;
+}
+
+static gm_scan_status read_stream(void *context, uint8_t *buffer, size_t capacity,
+                                  size_t *received, bool *final) {
+    FILE *stream = context;
+    *received = fread(buffer, 1, capacity, stream);
+    *final = *received == 0 || feof(stream) || ferror(stream);
+    return ferror(stream) ? GM_SCAN_IO_ERROR : GM_SCAN_OK;
+}
+
+gm_scan_status gm_search_stream_patterns(
+    FILE *stream, const gm_pattern *patterns, size_t pattern_count,
+    size_t chunk_size, uint64_t base_offset, gm_match_sink sink,
+    void *context, uint64_t *match_count
+) {
+    if(stream == NULL) {
+        if(match_count != NULL) *match_count = 0;
+        return GM_SCAN_INVALID_ARGUMENT;
+    }
+    return gm_search_reader_patterns(read_stream, stream, patterns, pattern_count,
+                                      chunk_size, base_offset, sink, context, match_count);
 }
 
 gm_scan_status gm_search_stream(
@@ -111,6 +143,8 @@ const char *gm_scan_status_name(gm_scan_status status) {
         case GM_SCAN_IO_ERROR:         return "file read failed";
         case GM_SCAN_OFFSET_OVERFLOW:  return "file offset exceeds uint64_t range";
         case GM_SCAN_MATCH_OVERFLOW:   return "match count exceeds uint64_t range";
+        case GM_SCAN_SEEK_ERROR:       return "cannot restore file position for decoded search";
+        case GM_SCAN_INVALID_ENCODING: return "Base64 region changed or became invalid during search";
         default:                      return "unknown search error";
     }
 }

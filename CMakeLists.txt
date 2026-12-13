@@ -12,6 +12,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 add_library(grepmorph_core
     src/morph.c
+    src/base64.c
     src/search.c
     src/file_search.c
     src/walk.c

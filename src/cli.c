@@ -1,4 +1,5 @@
 #include "cli.h"
+#include "base64.h"
 #include "file_search.h"
 #include "grepmorph.h"
 #include "morph.h"
@@ -13,6 +14,7 @@
 
 typedef struct {
     const char *path;
+    bool json;
     bool output_failed;
 } output_context;
 
@@ -35,6 +37,10 @@ static void print_usage(FILE *stream, const char *program) {
         "--hex may combine with --morph raw and/or --morph hex-text only.\n"
         "--text cannot combine with --hex or --morph.\n"
         "Text matching is exact: no case folding, normalisation or BOM required.\n"
+        "--decode base64 searches selected morphs inside canonical Base64 tokens.\n"
+        "  Contiguous standard alphabet only; no wrapping, URL-safe or nested decoding.\n"
+        "  Invalid complete tokens are skipped; valid tokens are reread to search.\n"
+        "--json emits versioned JSON Lines matches and a final completion summary.\n"
         "-- ends option parsing, allowing a query beginning with '-'.\n"
         "-r, --recursive searches directories as well as files.\n"
         "Explicit paths follow links; discovered links and special files are skipped.\n"
@@ -97,14 +103,73 @@ static void print_path(FILE *stream, const char *path) {
     }
 }
 
+/* JSON is ASCII-only. Display paths map each non-ASCII byte to U+00xx;
+ * path_hex is the authoritative, lossless path byte string, not a Unicode
+ * normalisation. This works even for invalid UTF-8 POSIX filenames. */
+static void json_string(FILE *stream, const char *text) {
+    fputc('"', stream);
+    for(const unsigned char *p = (const unsigned char *)text; *p != 0; ++p) {
+        if(*p == '"' || *p == '\\') {
+            fputc('\\', stream);
+            fputc(*p, stream);
+        } else if(*p < 0x20 || *p >= 0x7f) {
+            fprintf(stream, "\\u%04x", (unsigned int)*p);
+        } else fputc(*p, stream);
+    }
+    fputc('"', stream);
+}
+
+static void print_json_match(output_context *output, gm_match match,
+                             const gm_base64_match *decoded) {
+    fputs("{\"schema\":\"grepmorph.results.v1\",\"type\":\"match\",\"path_display\":", stdout);
+    json_string(stdout, output->path);
+    fputs(",\"path_hex\":\"", stdout);
+    for(const unsigned char *p = (const unsigned char *)output->path; *p != 0; ++p) {
+        fprintf(stdout, "%02x", (unsigned int)*p);
+    }
+    fprintf(stdout, "\",\"view\":\"%s\",\"morph\":\"%s\","
+            "\"source_offset\":\"0x%016" PRIx64 "\",\"source_length\":\"%" PRIu64 "\","
+            "\"match_length\":\"%zu\"",
+            decoded == NULL ? "file" : "base64", gm_morph_name(match.morph),
+            decoded == NULL ? match.offset : decoded->source_offset,
+            decoded == NULL ? (uint64_t)match.length : decoded->source_length,
+            match.length);
+    if(decoded != NULL) {
+        fprintf(stdout, ",\"region_offset\":\"0x%016" PRIx64 "\","
+                "\"region_length\":\"%" PRIu64 "\",\"decoded_offset\":\"0x%016" PRIx64 "\"",
+                decoded->region_offset, decoded->region_length, match.offset);
+    }
+    fputs("}\n", stdout);
+    if(ferror(stdout)) output->output_failed = true;
+}
+
 static void print_match(const gm_match *match, void *context) {
     output_context *output = context;
     if(output->output_failed) return;
+    if(output->json) {
+        print_json_match(output, *match, NULL);
+        return;
+    }
     print_path(stdout, output->path);
     if(fprintf(stdout, ":0x%016" PRIx64 ":%s\n", match->offset,
                gm_morph_name(match->morph)) < 0 || ferror(stdout)) {
         output->output_failed = true;
     }
+}
+
+static void print_decoded_match(const gm_base64_match *match, void *context) {
+    output_context *output = context;
+    if(output->output_failed) return;
+    if(output->json) {
+        print_json_match(output, match->decoded, match);
+        return;
+    }
+    print_path(stdout, output->path);
+    if(fprintf(stdout, ":0x%016" PRIx64 ":base64/%s:decoded=0x%016" PRIx64
+               ":region=0x%016" PRIx64 ":source-length=%" PRIu64 "\n",
+               match->source_offset, gm_morph_name(match->decoded.morph),
+               match->decoded.offset, match->region_offset, match->source_length) < 0 ||
+       ferror(stdout)) output->output_failed = true;
 }
 
 static void report_file_error(const char *path, const char *message) {
@@ -128,6 +193,9 @@ static void report_open_error(const char *path, int error) {
 
 typedef struct {
     const gm_morph_set *morphs;
+    bool decode_base64;
+    bool json;
+    uint64_t match_count;
     bool any_match;
     bool any_error;
     bool output_failed;
@@ -147,12 +215,18 @@ static bool search_file(const char *path, bool explicit_input, void *context) {
         search->any_error = true;
         return true;
     }
-    output_context output = {.path = path, .output_failed = false};
+    output_context output = {.path = path, .json = search->json, .output_failed = false};
     uint64_t count = 0;
-    const gm_scan_status status = gm_search_stream_patterns(
+    const gm_scan_status status = search->decode_base64 ? gm_search_base64_regions(
+        stream, search->morphs->patterns, search->morphs->count,
+        GM_DEFAULT_CHUNK_SIZE, 0, print_decoded_match, &output, &count
+    ) : gm_search_stream_patterns(
         stream, search->morphs->patterns, search->morphs->count,
         GM_DEFAULT_CHUNK_SIZE, 0, print_match, &output, &count
     );
+    if(count > UINT64_MAX - search->match_count) {
+        report_path_error(path, "total match count exceeds uint64_t range", search);
+    } else search->match_count += count;
     if(count != 0) search->any_match = true;
     if(status != GM_SCAN_OK) report_path_error(path, gm_scan_status_name(status), search);
     if(fclose(stream) != 0) report_path_error(path, "file close failed", search);
@@ -173,6 +247,8 @@ int gm_cli_run(int argc, char **argv) {
     }
 
     bool hex = false;
+    bool decode_base64 = false;
+    bool json = false;
     bool text = false;
     unsigned int selection = 0;
     bool recursive = false;
@@ -189,6 +265,19 @@ int gm_cli_run(int argc, char **argv) {
         if(strcmp(argv[argument], "--version") == 0) {
             puts(GREPMORPH_VERSION);
             return fflush(stdout) == 0 ? 0 : 2;
+        }
+        if(strcmp(argv[argument], "--json") == 0 && !json) {
+            json = true;
+            continue;
+        }
+        if(strcmp(argv[argument], "--decode") == 0 && !decode_base64) {
+            if(argument + 1 >= argc || strcmp(argv[argument + 1], "base64") != 0) {
+                fputs("grepmorph: --decode requires the supported name base64\n", stderr);
+                return 2;
+            }
+            ++argument;
+            decode_base64 = true;
+            continue;
         }
         if(strcmp(argv[argument], "--hex") == 0 && !hex && !text) {
             hex = true;
@@ -274,7 +363,7 @@ int gm_cli_run(int argc, char **argv) {
         fputc('\n', stderr);
         return 2;
     }
-    search_context search = {.morphs = &morphs};
+    search_context search = {.morphs = &morphs, .decode_base64 = decode_base64, .json = json};
     for(; argument < argc && !search.output_failed; ++argument) {
         const gm_walk_status status = gm_walk_path(
             argv[argument], recursive, search_file, report_path_error, &search
@@ -284,6 +373,16 @@ int gm_cli_run(int argc, char **argv) {
     if(fflush(stdout) != 0 || ferror(stdout)) {
         fputs("grepmorph: output write failed\n", stderr);
         search.any_error = true;
+    }
+    const int exit_code = search.any_error ? 2 : (search.any_match ? 0 : 1);
+    if(json && !search.output_failed && !ferror(stdout)) {
+        fprintf(stdout, "{\"schema\":\"grepmorph.results.v1\",\"type\":\"summary\","
+                "\"matches\":\"%" PRIu64 "\",\"complete\":%s,\"exit_code\":%d}\n",
+                search.match_count, search.any_error ? "false" : "true", exit_code);
+        if(fflush(stdout) != 0 || ferror(stdout)) {
+            fputs("grepmorph: output write failed\n", stderr);
+            search.any_error = true;
+        }
     }
     gm_morph_set_free(&morphs);
     return search.any_error ? 2 : (search.any_match ? 0 : 1);
