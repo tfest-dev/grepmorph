@@ -1,3 +1,4 @@
+#include "inspect.h"
 #include "cli.h"
 #include "evidence.h"
 #include "base64.h"
@@ -29,6 +30,7 @@ static void print_usage(FILE *stream, const char *program) {
         "Representation-aware binary search.\n\n"
         "Usage:\n"
         "  %s [options] [--] <query> <path> ...\n"
+        "  %s --inspect [--offset N] [--length N] [--limit N] FILE\n"
         "  %s --help\n"
         "  %s --version\n\n"
         "Queries are literal, case-sensitive bytes; escapes are not interpreted.\n"
@@ -60,7 +62,7 @@ static void print_usage(FILE *stream, const char *program) {
         "Hidden files are included; no ignore rules are applied.\n\n"
         "Output: file:0x<16-digit byte offset>:<morph>\n"
         "Exit codes: 0 = matches, 1 = no matches, 2 = invalid input or I/O error.\n",
-        GREPMORPH_VERSION, program, program, program
+        GREPMORPH_VERSION, program, program, program, program
     );
 }
 
@@ -372,6 +374,7 @@ int gm_cli_run(int argc, char **argv) {
         return 2;
     }
 
+    if(!strcmp(argv[1], "--inspect")) return gm_inspect(argc - 2, argv + 2);
     bool automatic = false, number = false, gap_set = false;
     uint64_t gap = 0, limit = 0;
     bool readable = false, context_set = false;

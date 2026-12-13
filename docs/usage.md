@@ -57,3 +57,16 @@ Context comes from the same open file. A mismatch against the observed bytes,
 a failed reread or a detected size or modification time change makes the search
 incomplete. Metadata can miss changes, particularly on coarse clocks. Use a
 stable copy for repeatable evidence. This is a live read without snapshot isolation.
+
+## Inspecting a file
+
+`--inspect [--offset N] [--length N] [--limit N] FILE` reads a selected region
+(default first 4096 bytes, maximum 65536), with a 256-byte dump. Numbers accept
+decimal and 0x hex. Only an explicit offset requests numeric interpretations.
+Signatures at file start are evidence of particular bytes, without full validation.
+
+Candidate strings need four characters. UTF-16 runs need two printable ASCII
+characters to reduce noise. Non-ASCII scalars are escaped. Base64 candidates need
+eight token bytes, known boundaries and valid padding bits. Preview lengths are
+64 characters or 48 decoded bytes. Each kind shows up to eight candidates by
+default (adjustable to 32). Candidates can be coincidences.

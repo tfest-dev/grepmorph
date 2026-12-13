@@ -118,6 +118,28 @@ class Acceptance(unittest.TestCase):
         self.file.write_bytes(b'abc\x1b\x01')
         self.assertNotIn('\x1b', self.invoke('--readable', 'abc'))
 
+    def inspection(self):
+        self.file.write_bytes(b'\xe0\x2e\0hello!\0' + 'world'.encode('utf-16le') +
+                              b'\0\0' + 'colour'.encode('utf-16be') + b'\0\0|Y2x1ZQ==|Y2x1ZQ=A|')
+        output = self.invoke('--inspect')
+        for part in ('Whole file', 'unknown signature', 'hello!', 'UTF-16LE candidate',
+                     'UTF-16BE candidate', 'world', 'colour', 'clue'):
+            self.assertIn(part, output)
+        self.assertEqual(output.count('Base64 candidate'), 1)
+        self.assertNotIn('unsigned', output)
+        small = self.invoke('--inspect', '--offset', '0x0', '--length', '2')
+        self.assertIn('16-bit LE  unsigned 12000', small)
+        self.assertIn('Selected region', small)
+        self.assertNotIn('hello', small)
+        for args in [('--offset', '-1'), ('--offset', '999'), ('--length', '65537'),
+                     ('--length', '0'), ('--limit', '33'), ('--offset', '18446744073709551616')]:
+            self.invoke('--inspect', *args, code=2)
+        self.file.write_bytes(b'')
+        self.assertIn('Whole file  0', self.invoke('--inspect'))
+        self.file.write_bytes(b'\x89PNG\r\n\x1a\n' + b'a' * 5000)
+        self.assertIn('PNG signature', self.invoke('--inspect'))
+        self.assertNotIn('Base64 candidate', self.invoke('--inspect'))
+
 
 if __name__ == '__main__':
     unittest.main(defaultTest='Acceptance.' + CASE)
