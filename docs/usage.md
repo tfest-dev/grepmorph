@@ -93,6 +93,27 @@ eight token bytes, known boundaries and valid padding bits. Preview lengths are
 64 characters or 48 decoded bytes. Each kind shows up to eight candidates by
 default (adjustable to 32). Candidates can be coincidences.
 
+## Single-byte views
+
+For search or after `--inspect`, use `--transform xor:N`, `add:N` or `sub:N`.
+N is one decimal or 0x-prefixed byte (0 to 255). Each source byte is XORed
+with N, increased by N or decreased by N, wrapping modulo 256. Offsets and
+lengths stay in file coordinates. Only private read buffers change. Use one
+operation per invocation. It excludes `--auto`, Base64 decoding and conversion.
+Use `--text`, `--number` or individual morphs to search in the selected view.
+
+Readable results show stored and transformed bytes with neighbours in the
+selected view. Compact output includes the operation, value, morph, span and
+transformed hex. Inspection shows the original and transformed slice and skips
+Base64 interpretation in these views.
+
+`--inspect --candidates OP [--first N] [--limit K]` compares K consecutive
+values starting at N (defaults 8 and 0). OP is xor, add or sub. K is 1 to 32,
+stopping at 255 without wrapping. Use `--offset` and `--length` to choose the
+sample (64 bytes by default, maximum 256). Each row starts from the same
+source bytes. Values appear in numeric order with no score or inference of
+correct decoding. An empty region yields no candidates.
+
 ## Files, ordering and exit status
 
 Place options before the query. Supply one or more regular files, or add `-r`

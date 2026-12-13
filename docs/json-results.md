@@ -14,7 +14,7 @@ remains ordinary text.
 | `type` | `"match"`. |
 | `path_display` | Byte-oriented display of the input path. Each byte from 0x7f upwards becomes a U+00xx escape. |
 | `path_hex` | Authoritative, lossless lowercase hex of the path bytes, without a terminator. |
-| `view` | `"file"` for ordinary searches, or `"base64"` or `"base64url"` for decoded views. |
+| `view` | `"file"` for ordinary searches, `"xor"`, `"add"` or `"sub"` for byte operations, or `"base64"` or `"base64url"` for decoded views. |
 | `morph` | Concrete query representation, such as `raw`, `utf16-le` or `uint16-be`. |
 | `source_offset` | Absolute input-file byte offset as `0x` plus 16 lowercase hex digits. |
 | `source_length` | Covering span length in the input file, as a decimal string. |
@@ -36,6 +36,13 @@ recovers the bytes. Any subsequent path decoding must use the producer's platfor
 
 `source_offset` is the actual byte-match start, and `source_length == match_length`.
 Decoded-only fields are absent.
+
+### Single-byte views
+
+For `xor`, `add` and `sub`, `value` is the operand as a JSON integer from 0 to
+255. `match_hex` contains the complete transformed span as lowercase hex,
+including intervening bytes for sparse matches. File and view coordinates
+are identical. The summary follows the ordinary search contract.
 
 ### Base64 view
 

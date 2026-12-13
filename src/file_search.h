@@ -3,6 +3,7 @@
 #define GREPMORPH_FILE_SEARCH_H
 
 #include "grepmorph.h"
+#include "transform.h"
 
 #include <stdbool.h>
 #include <stdio.h>
@@ -14,6 +15,7 @@
 
 typedef struct {
     size_t gap;
+    gm_transform transform;
     bool stop; /* Set by a sink to stop after the current match. */
 } gm_scan_options;
 

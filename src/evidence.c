@@ -147,6 +147,11 @@ bool gm_show_match(const gm_evidence *in, const gm_match *m, const gm_base64_mat
     uint8_t *data = malloc(n);
     if(!data) return false;
     bool ok = gm_read_at(in->stream, pos - left, data, n);
+    uint8_t stored[128];
+    if(ok && in->transform.op) {
+        memcpy(stored, data + left, clip(m->length, sizeof(stored)));
+        gm_transform_bytes(in->transform, data, n);
+    }
     if(ok && !token) ok = memcmp(data + left, m->observed, m->length) == 0;
     if(ok) {
         fputs("\nFile  ", stdout);
@@ -154,6 +159,8 @@ bool gm_show_match(const gm_evidence *in, const gm_match *m, const gm_base64_mat
         printf(" at 0x%016" PRIx64 " (%" PRIu64 " bytes)\nQuery  ", pos, span);
         gm_print_path(stdout, in->query);
         printf("\nRepresentation  %s", gm_morph_name(m->morph));
+        if(in->transform.op)
+            printf(" in %s:0x%02x", gm_transform_name(in->transform), (unsigned)in->transform.value);
         if(in->gap) printf(" with up to %zu intervening bytes", in->gap);
         if(token) printf(" in %s at decoded offset 0x%" PRIx64 " (token at 0x%" PRIx64 ")",
                          token->url ? "base64url" : "base64", m->offset, token->region_offset);
@@ -161,7 +168,12 @@ bool gm_show_match(const gm_evidence *in, const gm_match *m, const gm_base64_mat
         nearby(token ? "Encoded" : "Nearby", data, left, (size_t)span, right);
         if(token) ok = decoded_context(in, token, data + left);
         else wide_preview(m, data, left, right);
-        printf("%s bytes  ", token ? "Decoded" : "Stored");
+        if(in->transform.op) {
+            fputs("Stored bytes  ", stdout);
+            gm_print_hex(stored, clip(m->length, sizeof(stored)));
+            puts(m->length > sizeof(stored) ? " ..." : "");
+        }
+        printf("%s bytes  ", token ? "Decoded" : in->transform.op ? "Transformed" : "Stored");
         gm_print_hex(m->observed, clip(m->length, 128));
         puts(m->length > 128 ? " ..." : "");
     }

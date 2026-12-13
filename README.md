@@ -51,6 +51,15 @@ commands show the same bytes, `e0 2e`. Neither needs a file.
 ./build/grepmorph --convert --binary '11100000 00101110'
 ```
 
+If the first few bytes look scrambled, I like to compare a handful of
+possibilities. Here I can try four values, then look for a word in one view.
+The file stays as it was.
+
+```sh
+./build/grepmorph --inspect --candidates xor --first 0x28 --limit 4 sample.bin
+./build/grepmorph --transform xor:0x2a --context 8 Lantern sample.bin
+```
+
 ## Try it on a file in this repository
 
 ```sh

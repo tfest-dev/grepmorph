@@ -141,15 +141,42 @@ static void encoded(const uint8_t *data, size_t n, uint64_t offset, bool more, s
     }
 }
 
+static void candidates(const uint8_t *data, size_t n, gm_transform view,
+                       uint64_t first, uint64_t limit) {
+    uint8_t sample[256];
+    puts("Source bytes");
+    gm_print_hex(data, n);
+    puts("\nCandidates in value order (unranked)");
+    for(uint64_t i = first; i < first + limit && i <= 255; ++i) {
+        view.value = (uint8_t)i;
+        memcpy(sample, data, n);
+        gm_transform_bytes(view, sample, n);
+        printf("%s:0x%02x  ", gm_transform_name(view), (unsigned)i);
+        gm_print_hex(sample, n);
+        fputs("  |", stdout);
+        gm_print_ascii(sample, n);
+        puts("|");
+    }
+}
+
 int gm_inspect(int argc, char **argv) {
     uint64_t offset = 0, requested = 4096, limit = 8;
     bool at = false, length_set = false, limit_set = false;
+    gm_transform view = {0};
+    bool preview = false, first_set = false;
+    uint64_t first = 0;
     int i = 0;
     while(i < argc && argv[i][0] == '-') {
         const char *arg = argv[i++];
         if(!strcmp(arg, "--")) break;
         if(i == argc) goto invalid;
-        if(!strcmp(arg, "--offset") && !at) {
+        if(!strcmp(arg, "--first") && !first_set) {
+            if(!gm_parse_uint(argv[i++], &first) || first > 255) goto invalid;
+            first_set = true;
+        } else if((!strcmp(arg, "--transform") || !strcmp(arg, "--candidates")) && !view.op) {
+            preview = !strcmp(arg, "--candidates");
+            if(!gm_parse_transform(argv[i++], preview, &view)) goto invalid;
+        } else if(!strcmp(arg, "--offset") && !at) {
             if(!gm_parse_uint(argv[i++], &offset)) goto invalid;
             at = true;
         } else if(!strcmp(arg, "--length") && !length_set) {
@@ -160,7 +187,9 @@ int gm_inspect(int argc, char **argv) {
             limit_set = true;
         } else goto invalid;
     }
-    if(i + 1 != argc) goto invalid;
+    if(i + 1 != argc || (first_set && !preview)) goto invalid;
+    if(preview && !length_set) requested = 64;
+    if(preview && requested > 256) goto invalid;
     FILE *stream = gm_open_regular_file(argv[i]);
     if(!stream) {
         fputs("grepmorph: cannot open regular file for inspection\n", stderr);
@@ -178,11 +207,22 @@ int gm_inspect(int argc, char **argv) {
             gm_print_path(stdout, argv[i]);
             printf(" (%" PRIu64 " bytes)\n%s  %zu bytes at 0x%" PRIx64 "\n", stamp.size,
                    !offset && n == stamp.size ? "Whole file" : "Selected region", n, offset);
-            if(!offset) puts(signature(data, n));
-            dump(data, n, offset);
-            if(at && n) numbers(data, n);
-            for(int form = 0; form < 3; ++form) strings(data, n, offset, form, (size_t)limit);
-            encoded(data, n, offset, n < remaining, (size_t)limit);
+            if(preview) {
+                if(n) candidates(data, n, view, first, limit);
+                else puts("Empty region, no candidates.");
+            } else {
+                if(view.op) {
+                    puts("Source bytes");
+                    dump(data, n, offset);
+                    printf("View  %s:0x%02x\n", gm_transform_name(view), (unsigned)view.value);
+                    gm_transform_bytes(view, data, n);
+                }
+                if(!offset) puts(signature(data, n));
+                dump(data, n, offset);
+                if(at && n) numbers(data, n);
+                for(int form = 0; form < 3; ++form) strings(data, n, offset, form, (size_t)limit);
+                if(!view.op) encoded(data, n, offset, n < remaining, (size_t)limit);
+            }
             ok = gm_unchanged(stream, &stamp);
         }
     }
@@ -191,6 +231,8 @@ int gm_inspect(int argc, char **argv) {
     if(!ok) fputs("grepmorph: inspection failed (offset past end, I/O, memory or change)\n", stderr);
     return ok ? 0 : 2;
 invalid:
-    fputs("grepmorph: --inspect [--offset N] [--length 1..65536] [--limit 1..32] FILE\n", stderr);
+    fputs("grepmorph: --inspect [--offset N] [--length 1..65536] [--limit 1..32] "
+          "[--transform OP:N | --candidates OP [--first N]] FILE\n"
+          "OP is xor, add or sub. Candidates use at most 256 bytes.\n", stderr);
     return 2;
 }

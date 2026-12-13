@@ -31,6 +31,57 @@ class Acceptance(unittest.TestCase):
         self.assertEqual(rows[-1]['exit_code'], code)
         return rows
 
+    def transforms(self):
+        for op, value, inverse in [('xor', 170, lambda b: b ^ 170),
+                                   ('add', 255, lambda b: (b + 1) % 256),
+                                   ('sub', 251, lambda b: (b - 5) % 256)]:
+            start = 65533
+            sample = b'Lamp\x00\xff'
+            plain = b'.' * start + sample + b'!!' + sample
+            data = bytes(map(inverse, plain))
+            self.file.write_bytes(data)
+            selected = ('--transform', f'{op}:{value:#x}')
+            first, last, end = self.records(*selected, '--hex', sample.hex())
+            self.assertEqual([int(r['source_offset'], 16) for r in (first, last)], [start, start+8])
+            self.assertEqual((first['view'], first['value'], first['match_hex']),
+                             (op, value, sample.hex()))
+            self.assertEqual(first['source_length'], '6')
+            self.assertTrue(end['complete'])
+            self.assertIn(':span=6:bytes=' + sample.hex(), self.invoke(*selected, '--hex', sample.hex()))
+            self.invoke('--hex', sample.hex(), code=1)
+            self.invoke('--transform', op + ':0', 'Lamp', code=1)
+            output = self.invoke(*selected, '--context', '2', 'Lamp')
+            self.assertIn('..[Lamp]..', output)
+            self.assertIn('Stored bytes  ' + data[start:start+4].hex(' '), output)
+            self.assertIn('Transformed bytes  4c 61 6d 70', output)
+            region = ('--offset', str(start), '--length', '6')
+            output = self.invoke('--inspect', *selected, *region)
+            self.assertIn('View  ' + selected[1], output)
+            self.assertIn(sample.hex(' '), output)
+            output = self.invoke('--inspect', '--candidates', op, '--first', str(value-1),
+                                 '--limit', '2', *region)
+            self.assertIn('unranked', output)
+            self.assertIn(selected[1] + '  ' + sample.hex(' '), output)
+            self.assertEqual(output.count(op + ':0x'), 2)
+            self.assertEqual(self.file.read_bytes(), data)
+
+        self.file.write_bytes(b'B' * 65538)
+        top = self.invoke('--inspect', '--candidates', 'add', '--first', '0xff')
+        self.assertEqual(top.count('add:0x'), 1)
+        rows = self.records('--transform', 'sub:1', '--limit', '2', 'AA')
+        self.assertEqual([int(r['source_offset'], 16) for r in rows[:-1]], [0, 1])
+        self.assertFalse(rows[-1]['complete'])
+        for bad in ('xor', 'xor:', 'add:-1', 'sub:256', 'xor:1:2', 'rotate:1', 'add:0x'):
+            self.invoke('--transform', bad, 'a', code=2)
+        for args in [('--decode', 'base64'), ('--auto',), ('--transform', 'xor:1')]:
+            self.invoke('--transform', 'add:1', *args, 'a', code=2)
+        for args in [('--first', '256'), ('--length', '257'), ('--limit', '33'),
+                     ('--transform', 'sub:1'), ('--candidates', 'xor')]:
+            self.invoke('--inspect', '--candidates', 'xor', *args, code=2)
+        self.file.write_bytes(b'')
+        self.assertIn('no candidates', self.invoke('--inspect', '--candidates', 'sub'))
+        self.invoke('--transform', 'xor:0', 'A', code=1)
+
     def conversion(self):
         def convert(*args, code=0):
             p = subprocess.run([PROGRAM, '--convert', *args], capture_output=True, timeout=5)

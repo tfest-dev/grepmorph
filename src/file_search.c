@@ -105,6 +105,8 @@ gm_scan_status gm_search_reader_patterns(
             status = GM_SCAN_OFFSET_OVERFLOW;
             break;
         }
+        /* The retained tail already belongs to the selected view. */
+        if(options) gm_transform_bytes(options->transform, buffer + carry, received);
         const size_t available = carry + received;
         const size_t ready = final ? available :
                              (available >= longest ? available - longest + 1 : 0);

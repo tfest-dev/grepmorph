@@ -56,6 +56,8 @@ static void print_usage(FILE *stream, const char *program) {
         "--hex and --escaped accept raw and hex storage morphs only.\n"
         "--text cannot combine with --hex or --morph.\n"
         "Text matching is exact: no case folding, normalisation or BOM required.\n"
+        "--transform OP:N searches or inspects a byte view (xor, add, sub and 0..255).\n"
+        "--inspect --candidates OP [--first N] previews up to --limit values (1..32).\n"
         "--decode base64 searches selected morphs inside canonical Base64 tokens.\n"
         "  Use --decode base64url for the URL alphabet and optional padding.\n"
         "  Invalid complete tokens are skipped; valid tokens are reread to search.\n"
@@ -187,8 +189,13 @@ static void json_string(FILE *stream, const char *text) {
     fputc('"', stream);
 }
 
+static void compact_hex(const gm_match *m) {
+    for(size_t i = 0; i < m->length; ++i) printf("%02x", (unsigned)m->observed[i]);
+}
+
 static void print_json_match(output_context *output, gm_match match,
                              const gm_base64_match *decoded) {
+    gm_transform view = output->options->transform;
     fputs("{\"schema\":\"grepmorph.results.v1\",\"type\":\"match\",\"path_display\":", stdout);
     json_string(stdout, output->path);
     fputs(",\"path_hex\":\"", stdout);
@@ -198,7 +205,7 @@ static void print_json_match(output_context *output, gm_match match,
     fprintf(stdout, "\",\"view\":\"%s\",\"morph\":\"%s\","
             "\"source_offset\":\"0x%016" PRIx64 "\",\"source_length\":\"%" PRIu64 "\","
             "\"match_length\":\"%zu\"",
-            decoded == NULL ? "file" : decoded->url ? "base64url" : "base64", gm_morph_name(match.morph),
+            decoded == NULL ? gm_transform_name(view) : decoded->url ? "base64url" : "base64", gm_morph_name(match.morph),
             decoded == NULL ? match.offset : decoded->source_offset,
             decoded == NULL ? (uint64_t)match.length : decoded->source_length,
             match.length);
@@ -206,6 +213,11 @@ static void print_json_match(output_context *output, gm_match match,
         fprintf(stdout, ",\"region_offset\":\"0x%016" PRIx64 "\","
                 "\"region_length\":\"%" PRIu64 "\",\"decoded_offset\":\"0x%016" PRIx64 "\"",
                 decoded->region_offset, decoded->region_length, match.offset);
+    }
+    if(view.op) {
+        printf(",\"value\":%u,\"match_hex\":\"", (unsigned)view.value);
+        compact_hex(&match);
+        putchar('"');
     }
     if(output->options->gap) printf(",\"max_gap\":%zu", output->options->gap);
     fputs("}\n", stdout);
@@ -233,6 +245,12 @@ static void emit_match(output_context *out, const gm_match *m, const gm_base64_m
                    ":region=0x%016" PRIx64 ":source-length=%" PRIu64 "\n",
                    token->source_offset, token->url ? "base64url" : "base64",
                    gm_morph_name(m->morph), m->offset, token->region_offset, token->source_length);
+        } else if(out->options->transform.op) {
+            gm_transform view = out->options->transform;
+            printf(":0x%016" PRIx64 ":%s:0x%02x/%s:span=%zu:bytes=", m->offset,
+                   gm_transform_name(view), (unsigned)view.value, gm_morph_name(m->morph), m->length);
+            compact_hex(m);
+            putchar('\n');
         } else if(out->options->gap) {
             printf(":0x%016" PRIx64 ":raw:span=%zu\n", m->offset, m->length);
         } else printf(":0x%016" PRIx64 ":%s\n", m->offset, gm_morph_name(m->morph));
@@ -302,7 +320,8 @@ static bool search_file(const char *path, bool explicit_input, void *context) {
         return true;
     }
     gm_evidence evidence = {.stream = stream, .path = path, .query = search->query,
-                            .radius = search->radius, .gap = search->options.gap};
+                            .radius = search->radius, .gap = search->options.gap,
+                            .transform = search->options.transform};
     const bool verify = search->readable || search->decode_base64 || search->automatic;
     output_context output = {.path = path, .json = search->json,
                              .evidence = search->readable ? &evidence : NULL, .options = &search->options,
@@ -392,6 +411,7 @@ int gm_cli_run(int argc, char **argv) {
     }
 
     if(!strcmp(argv[1], "--inspect")) return gm_inspect(argc - 2, argv + 2);
+    gm_transform view = {0};
     bool convert = false, raw_output = false, binary = false, decimal = false;
     bool automatic = false, number = false, gap_set = false;
     uint64_t gap = 0, limit = 0;
@@ -418,6 +438,13 @@ int gm_cli_run(int argc, char **argv) {
         if(strcmp(argv[argument], "--version") == 0) {
             puts(GREPMORPH_VERSION);
             return fflush(stdout) == 0 ? 0 : 2;
+        }
+        if(!strcmp(argv[argument], "--transform") && !view.op) {
+            if(++argument == argc || !gm_parse_transform(argv[argument], false, &view)) {
+                fputs("grepmorph: --transform requires xor:N, add:N or sub:N (0..255)\n", stderr);
+                return 2;
+            }
+            continue;
         }
         if(!strcmp(argv[argument], "--convert") && !convert) {
             convert = true;
@@ -524,6 +551,10 @@ int gm_cli_run(int argc, char **argv) {
         return 2;
     }
     readable = readable || context_set;
+    if(view.op && (convert || decode_base64 || automatic)) {
+        fputs("grepmorph: choose one file view, without --auto, --decode or --convert\n", stderr);
+        return 2;
+    }
     if((convert && (recursive || limit || gap_set || readable || decode_base64 ||
                     (json && raw_output) || argc - argument != 1)) ||
        (!convert && (raw_output || decimal || binary)) ||
@@ -619,7 +650,7 @@ int gm_cli_run(int argc, char **argv) {
     }
     search_context search = {.morphs = &morphs, .readable = readable,
         .query = query, .radius = (size_t)radius, .automatic = automatic, .limit = limit,
-        .options = {.gap = (size_t)gap}, .decode_base64 = decode_base64,
+        .options = {.gap = (size_t)gap, .transform = view}, .decode_base64 = decode_base64,
         .alphabet = automatic ? GM_EITHER : alphabet, .json = json};
     for(; argument < argc && !search.options.stop && !search.output_failed; ++argument) {
         const gm_walk_status status = gm_walk_path(
@@ -630,7 +661,7 @@ int gm_cli_run(int argc, char **argv) {
     if(readable) {
         printf("\nSearched %" PRIu64 " file(s)%s in %s using", search.files,
                recursive ? " recursively" : "", automatic ? "file and Base64 views" :
-               !decode_base64 ? "file view" : alphabet == GM_URL ? "base64url" : "base64");
+               view.op ? gm_transform_name(view) : !decode_base64 ? "file view" : alphabet == GM_URL ? "base64url" : "base64");
         for(size_t i = 0; i < morphs.count; ++i)
             printf(" %s", gm_morph_name(morphs.patterns[i].morph));
         printf("\n%" PRIu64 " finding(s), %s\n", search.match_count,

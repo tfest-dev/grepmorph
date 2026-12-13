@@ -22,6 +22,7 @@ typedef struct {
     gm_stamp before;
     const char *path, *query;
     size_t radius, gap;
+    gm_transform transform;
 } gm_evidence;
 
 bool gm_show_match(const gm_evidence *input, const gm_match *match, const gm_base64_match *token);
