@@ -40,3 +40,51 @@ images. Ghidra lists fixes in 12.2 for
 and [load-spec discovery](https://github.com/NationalSecurityAgency/ghidra/security/advisories/GHSA-9hvr-c5qj-r569).
 Use a maintained patched version for real inputs and check the
 [upstream advisories](https://github.com/NationalSecurityAgency/ghidra/security/advisories).
+
+## Try the lantern example
+
+Use this repository's small Windows executable on Linux. You need Clang with
+the i686 Windows target, lld-link and GNU objdump on PATH. No Windows SDK is
+needed. Build the core in `build` and set `GH` and PATH as shown above.
+
+```sh
+examples/build.sh
+image=build/lantern/lantern.exe
+clue=$(sed -n '2p' examples/lantern.log)
+grepmorph --auto --context 8 "$clue" "$image"
+trace/grepmorph-trace --backend "$GH" --value "$clue" --log examples/lantern.log --line 2 "$image"
+```
+
+The second log line is “Lantern colour unavailable”. The ASCII bytes match
+both UTF-8 and Windows-1252 at the same place. With Clang and LLD 23 the
+message starts at file offset 0x600 in .rdata. Adding its RVA 0x2000 to the
+preferred base 0x400000 gives static address 0x402000.
+
+Compare the trace to `examples/lantern.c`, `build/lantern/lantern.map` and
+`objdump -h -d "$image"`. Ghidra sees only the executable, without the map or
+debug symbols. Look for these addresses even when the names look different.
+
+| Observation | Meaning in this fixture |
+| --- | --- |
+| 0x401026 inside 0x401020 | report_colour references the message |
+| Call at 0x401053 | start calls report_colour |
+| Call at 0x40102c | report_colour calls note at 0x401000 |
+| Call at 0x401040 | Indirect through optional_hook, target unresolved |
+
+The report includes the instructions around the reference. A PE header can also
+reference the start of a section. That finding has no calling instruction.
+The value 12000 occurs independently as a sample count. The bytes alone
+would not tell you its purpose.
+
+For a module actually loaded at 0x650000, the same instruction would appear
+at runtime as 0x651026. The load base must come from the same run as the log.
+
+```sh
+trace/grepmorph-trace --backend "$GH" --runtime 0x651026 --load-base 0x650000 "$image"
+python3 tests/workflow.py --backend "$GH" --grepmorph build/grepmorph
+```
+
+The last command rebuilds the fixture twice, reads the independent map and
+disassembly, checks both traces and exercises absent, duplicate, unreferenced,
+unmapped and invalid inputs. Toolchain changes may move addresses. The test
+derives them from your build. Neither command runs the PE.
