@@ -20,7 +20,7 @@ static int sextet(uint8_t byte, bool url) {
 
 /* Unpadded terminal groups are permitted only for the URL alphabet. */
 size_t gm_decode_group(const uint8_t *input, size_t length, uint8_t output[3], bool url) {
-    if(length < 2 || length > 4 || (length < 4 && (!url || input[length - 1] == '=')))
+    if(!input || !output || length < 2 || length > 4 || (length < 4 && (!url || input[length - 1] == '=')))
         return 0;
     const int a = sextet(input[0], url);
     const int b = sextet(input[1], url);
@@ -205,7 +205,8 @@ gm_scan_status gm_search_encoded(
     void *context, uint64_t *match_count, gm_alphabet alphabet, gm_scan_options *options
 ) {
     if(match_count != NULL) *match_count = 0;
-    if(stream == NULL || patterns == NULL || pattern_count == 0 ||
+    if((alphabet != GM_STANDARD && alphabet != GM_URL && alphabet != GM_EITHER) ||
+       (options && options->gap) || stream == NULL || patterns == NULL || pattern_count == 0 ||
        chunk_size == 0 || match_count == NULL) return GM_SCAN_INVALID_ARGUMENT;
     for(size_t i = 0; i < pattern_count; ++i) {
         if(patterns[i].bytes == NULL || patterns[i].length == 0 ||
@@ -238,7 +239,10 @@ gm_scan_status gm_search_encoded(
             if(!gm_token_byte(byte)) {
                 status = search_candidate(stream, &region, patterns, pattern_count,
                                            chunk_size, sink, context, match_count, options);
-                if(status != GM_SCAN_OK || (options && options->stop)) goto done;
+                if(status != GM_SCAN_OK || (options && options->stop)) {
+                    if(failed) status = GM_SCAN_IO_ERROR;
+                    goto done;
+                }
                 region.active = false;
                 continue;
             }

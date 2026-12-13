@@ -38,11 +38,11 @@ patterns with different labels remain distinct observations.
 
 `--number` selects fitting unsigned widths for non-negative integers, signed widths
 for minus-prefixed integers, and fitting float formats for decimal point or exponent
-input. Both byte orders are used. Presets print selected morphs to stderr.
+input. Both byte orders are used. Selected morphs appear on stderr or in the readable summary.
 
 `--max-gap N` allows up to N intervening bytes between each pair of raw query bytes.
-Zero uses the exact engine. Positive gaps are limited to 256 and 128 query bytes
-and use a backwards dynamic programme over overlapping chunks. Each start gets one
+Zero uses the exact engine. For positive gaps, N is at most 256 and the query can contain up to 128 bytes.
+The matcher works backwards over overlapping chunks. Each start gets one
 span ending at the earliest viable completion. `--limit N` stops globally at N hits.
 
 ## Reading findings
@@ -50,7 +50,8 @@ span ending at the earliest viable completion. `--limit N` stops globally at N h
 `--readable` or `--context N` shows the original query and marks each span in
 brackets. Context defaults to 16 bytes per side, up to 256. Dots stand for
 non-printable or non-ASCII bytes. Spans longer than 128 bytes show a prefix and
-ellipsis. The full span length remains visible. Decoded offsets start at the
+ellipsis. Wide text shows printable ASCII units aligned to the match, with
+dots for other units. The full span length remains visible. Decoded offsets start at the
 beginning of the token. The encoded view covers contributing groups.
 
 Context comes from the same open file. A mismatch against the observed bytes,
@@ -70,3 +71,19 @@ characters to reduce noise. Non-ASCII scalars are escaped. Base64 candidates nee
 eight token bytes, known boundaries and valid padding bits. Preview lengths are
 64 characters or 48 decoded bytes. Each kind shows up to eight candidates by
 default (adjustable to 32). Candidates can be coincidences.
+
+## Files, ordering and exit status
+
+Place options before the query. Supply one or more regular files, or add `-r`
+for directories. Explicit paths follow links. Recursive discovery includes hidden
+entries, skips links and special files, and sorts directory children by path bytes.
+There are no ignore rules or duplicate removal. Use trusted directory trees,
+as ancestor paths can change during traversal. Windows uses narrow CRT arguments
+and paths. Non-ASCII input may depend on the active code page.
+
+Search results include overlapping and unaligned matches. Each file view uses
+64 KiB reads plus the longest required overlap. Directory memory grows with the
+pending paths. Compact output is `path:0xOFFSET:morph` with span details for
+positive gaps and decoded coordinates for Base64. Search exits 0 for findings,
+1 for none or 2 for an error, even after earlier hits. A limit stops traversal
+and reports incomplete results. Inspection exits 0 on success or 2 on failure.

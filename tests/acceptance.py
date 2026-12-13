@@ -118,6 +118,11 @@ class Acceptance(unittest.TestCase):
         self.file.write_bytes(b'abc\x1b\x01')
         self.assertNotIn('\x1b', self.invoke('--readable', 'abc'))
 
+        for codec in ('utf-16-le', 'utf-16-be', 'utf-32-le', 'utf-32-be'):
+            self.file.write_bytes(b'!' + 'near abc here'.encode(codec))
+            text = self.invoke('--context', '23', '--morph', codec.replace('utf-', 'utf'), 'abc')
+            self.assertIn('Wide text  near [abc] here', text)
+
     def inspection(self):
         self.file.write_bytes(b'\xe0\x2e\0hello!\0' + 'world'.encode('utf-16le') +
                               b'\0\0' + 'colour'.encode('utf-16be') + b'\0\0|Y2x1ZQ==|Y2x1ZQ=A|')
@@ -139,6 +144,42 @@ class Acceptance(unittest.TestCase):
         self.file.write_bytes(b'\x89PNG\r\n\x1a\n' + b'a' * 5000)
         self.assertIn('PNG signature', self.invoke('--inspect'))
         self.assertNotIn('Base64 candidate', self.invoke('--inspect'))
+
+    def hardening(self):
+        # Enumerate independent paths for every binary string of eight bytes.
+        import itertools
+        data = b'||||'.join(bytes(t) for t in itertools.product(b'ab', repeat=8))
+        self.file.write_bytes(data)
+        for q in (b'aaa', b'abba', b'baba'):
+            paths = {}
+            for start, c in enumerate(data):
+                if c != q[0]:
+                    continue
+                positions = {start}
+                for c in q[1:]:
+                    positions = {j for i in positions for j in range(i+1, min(i+4, len(data)))
+                                 if data[j] == c}
+                if positions:
+                    paths[start] = min(positions) - start + 1
+            hits = self.records('--max-gap', '2', q.decode())[:-1]
+            self.assertEqual([(int(r['source_offset'], 16), int(r['source_length']))
+                              for r in hits], list(paths.items()))
+        self.file.write_bytes(base64.urlsafe_b64encode(b'\xfb\xff' + b'z'*65533 + b'abc').rstrip(b'='))
+        output = self.invoke('--decode', 'base64url', '--context', '2', 'abc')
+        self.assertIn('zz[abc]', output)
+        self.assertIn('decoded offset 0xffff', output)
+        if os.name == 'posix':
+            with self.file.open('wb') as f:
+                f.seek(2**32 + 7)
+                f.write(b'edge')
+            self.assertIn('edge', self.invoke('--inspect', '--offset', '0x100000007'))
+        if sys.platform.startswith('linux'):
+            self.file.write_bytes(b'x'*65536)
+            with open('/dev/full', 'wb') as full:
+                run = subprocess.run([PROGRAM, '--json', 'x', self.file], stdout=full,
+                                     stderr=subprocess.PIPE, timeout=5)
+            self.assertEqual(run.returncode, 2)
+            self.assertIn(b'output write failed', run.stderr)
 
 
 if __name__ == '__main__':

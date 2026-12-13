@@ -3,6 +3,9 @@
 The companion uses [Ghidra headless](https://github.com/NationalSecurityAgency/ghidra/blob/master/Ghidra/RuntimeScripts/support/analyzeHeadlessREADME.md)
 on a POSIX host. Install the official Ghidra distribution and its required JDK separately.
 Use Python 3.9 or newer. Point `GH` at the trusted launcher in that installation.
+Ghidra is installed separately under its [own licensing terms](https://github.com/NationalSecurityAgency/ghidra/blob/master/LICENSE).
+No Ghidra libraries are bundled with grepmorph.
+
 Tested locally on Linux with Ghidra 12.1.4 and Temurin 25.0.4.1.
 
 ```sh
@@ -28,7 +31,7 @@ shows one hop, up to four functions, 32 incoming references per lookup, 2048
 instructions examined per function, 24 displayed and at most 256 lines of evidence.
 Indirect calls remain unresolved.
 
-The driver checks the SHA-256 of the private copy against the imported programme.
+The driver checks the SHA-256 of the private copy against the imported executable.
 It uses a temporary project, a 512 MiB input cap, a 30-second search timeout and a
 120-second headless timeout (`--timeout 1..600`). The executable is never launched.
 A private workspace is not a security sandbox. Use a patched backend in an isolated
@@ -70,6 +73,10 @@ debug symbols. Look for these addresses even when the names look different.
 | Call at 0x401053 | start calls report_colour |
 | Call at 0x40102c | report_colour calls note at 0x401000 |
 | Call at 0x401040 | Indirect through optional_hook, target unresolved |
+
+Try `--file-offset 0x608` instead of `--value` to select the word “colour”.
+On the tested build the instruction points to the containing string at 0x402000.
+There is no direct reference to 0x402008.
 
 The report includes the instructions around the reference. A PE header can also
 reference the start of a section. That finding has no calling instruction.

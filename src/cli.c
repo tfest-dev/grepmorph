@@ -17,7 +17,7 @@
 typedef struct {
     const char *path;
     gm_evidence *evidence;
-    bool inconsistent;
+    bool inconsistent, overflow;
     uint64_t remaining, emitted;
     gm_scan_options *options;
     bool json;
@@ -33,7 +33,7 @@ static void print_usage(FILE *stream, const char *program) {
         "  %s --inspect [--offset N] [--length N] [--limit N] FILE\n"
         "  %s --help\n"
         "  %s --version\n\n"
-        "Queries are literal, case-sensitive bytes; escapes are not interpreted.\n"
+        "By default queries are literal bytes. Use --escaped for \\xHH, \\0, \\n, \\r, \\t, \\\\.\n"
         "--auto searches text and hex forms in the file and decoded Base64.\n"
         "--number chooses fitting integer widths or decimal float formats.\n"
         "--max-gap N permits 0..256 intervening bytes (raw, up to 128 bytes).\n"
@@ -176,61 +176,46 @@ static void print_json_match(output_context *output, gm_match match,
     }
     if(output->options->gap) printf(",\"max_gap\":%zu", output->options->gap);
     fputs("}\n", stdout);
-    if(ferror(stdout)) output->output_failed = true;
+}
+
+static void emit_match(output_context *out, const gm_match *m, const gm_base64_match *token) {
+    if(out->emitted == UINT64_MAX) {
+        out->options->stop = true;
+        out->overflow = true;
+        return;
+    }
+    ++out->emitted;
+    if(out->remaining && !--out->remaining) out->options->stop = true;
+    if(out->evidence) {
+        if(!gm_show_match(out->evidence, m, token)) {
+            out->inconsistent = true;
+            out->options->stop = true;
+        }
+    } else if(out->json) {
+        print_json_match(out, *m, token);
+    } else {
+        gm_print_path(stdout, out->path);
+        if(token) {
+            printf(":0x%016" PRIx64 ":%s/%s:decoded=0x%016" PRIx64
+                   ":region=0x%016" PRIx64 ":source-length=%" PRIu64 "\n",
+                   token->source_offset, token->url ? "base64url" : "base64",
+                   gm_morph_name(m->morph), m->offset, token->region_offset, token->source_length);
+        } else if(out->options->gap) {
+            printf(":0x%016" PRIx64 ":raw:span=%zu\n", m->offset, m->length);
+        } else printf(":0x%016" PRIx64 ":%s\n", m->offset, gm_morph_name(m->morph));
+    }
+    if(ferror(stdout)) {
+        out->output_failed = true;
+        out->options->stop = true;
+    }
 }
 
 static void print_match(const gm_match *match, void *context) {
-    output_context *output = context;
-    if(output->output_failed) return;
-    ++output->emitted;
-    if(output->remaining && !--output->remaining) output->options->stop = true;
-    if(output->evidence) {
-        if(!gm_show_match(output->evidence, match, NULL)) {
-            output->inconsistent = true;
-            output->options->stop = true;
-        }
-        output->output_failed = ferror(stdout) != 0;
-        return;
-    }
-    if(output->json) {
-        print_json_match(output, *match, NULL);
-        return;
-    }
-    gm_print_path(stdout, output->path);
-    if(output->options->gap) {
-        printf(":0x%016" PRIx64 ":raw:span=%zu\n", match->offset, match->length);
-        output->output_failed = ferror(stdout) != 0;
-        return;
-    }
-    if(fprintf(stdout, ":0x%016" PRIx64 ":%s\n", match->offset,
-               gm_morph_name(match->morph)) < 0 || ferror(stdout)) {
-        output->output_failed = true;
-    }
+    emit_match(context, match, NULL);
 }
 
 static void print_decoded_match(const gm_base64_match *match, void *context) {
-    output_context *output = context;
-    if(output->output_failed) return;
-    ++output->emitted;
-    if(output->remaining && !--output->remaining) output->options->stop = true;
-    if(output->evidence) {
-        if(!gm_show_match(output->evidence, &match->decoded, match)) {
-            output->inconsistent = true;
-            output->options->stop = true;
-        }
-        output->output_failed = ferror(stdout) != 0;
-        return;
-    }
-    if(output->json) {
-        print_json_match(output, match->decoded, match);
-        return;
-    }
-    gm_print_path(stdout, output->path);
-    if(fprintf(stdout, ":0x%016" PRIx64 ":%s/%s:decoded=0x%016" PRIx64
-               ":region=0x%016" PRIx64 ":source-length=%" PRIu64 "\n",
-               match->source_offset, match->url ? "base64url" : "base64", gm_morph_name(match->decoded.morph),
-               match->decoded.offset, match->region_offset, match->source_length) < 0 ||
-       ferror(stdout)) output->output_failed = true;
+    emit_match(context, &match->decoded, match);
 }
 
 static void report_file_error(const char *path, const char *message) {
@@ -304,7 +289,7 @@ static bool search_file(const char *path, bool explicit_input, void *context) {
                                         0, print_decoded_match, &output, &count, search->alphabet,
                                         &search->options);
     }
-    if(output.emitted > UINT64_MAX - search->match_count) {
+    if(output.overflow || output.emitted > UINT64_MAX - search->match_count) {
         report_path_error(path, "total match count exceeds uint64_t range", search);
     } else search->match_count += output.emitted;
     if(output.emitted) search->any_match = true;
@@ -346,9 +331,8 @@ static gm_morph_status compile_preset(const uint8_t *bytes, size_t length, bool 
             return gm_morph_generate(bytes, length, text, set, error);
         return status;
     }
-    bool hex = length >= 2 && bytes[0] == '0' && (bytes[1] == 'x' || bytes[1] == 'X');
     const uint8_t *digits = bytes + (bytes[0] == '-');
-    if(length >= 3 && digits[0] == '0' && (digits[1] == 'X' || digits[1] == 'x')) hex = true;
+    bool hex = digits[0] == '0' && (digits[1] == 'x' || digits[1] == 'X');
     bool real = !hex && strpbrk((const char *)bytes, ".eE") != NULL;
     gm_selection candidates = real ? GM_SELECT_FLOAT :
                               bytes[0] == '-' ? GM_SELECT_SIGNED : GM_SELECT_UINT;
@@ -500,7 +484,7 @@ int gm_cli_run(int argc, char **argv) {
         return 2;
     }
     if((hex || escaped) && (selection & ~(GM_SELECT_RAW | GM_SELECT_HEX)) != 0) {
-        fputs("grepmorph: --hex supports only raw and hex-text morphs\n", stderr);
+        fputs("grepmorph: byte input supports only raw and hex-text storage forms\n", stderr);
         return 2;
     }
     if(argc - argument < 2) {
@@ -549,7 +533,8 @@ int gm_cli_run(int argc, char **argv) {
     free(owned_needle);
     if(compiled != GM_MORPH_OK) {
         fprintf(stderr, "grepmorph: %s", gm_morph_status_name(compiled));
-        if(compiled == GM_MORPH_INVALID_UTF8 || compiled == GM_MORPH_INVALID_INTEGER) {
+        if(compiled == GM_MORPH_INVALID_UTF8 || compiled == GM_MORPH_INVALID_INTEGER ||
+           compiled == GM_MORPH_INVALID_SIGNED) {
             fprintf(stderr, " at byte %zu", error_offset);
         }
         fputc('\n', stderr);
@@ -597,5 +582,5 @@ int gm_cli_run(int argc, char **argv) {
         }
     }
     gm_morph_set_free(&morphs);
-    return search.any_error ? 2 : (search.any_match ? 0 : 1);
+    return search.any_error ? 2 : exit_code;
 }

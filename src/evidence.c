@@ -69,9 +69,38 @@ static size_t clip(uint64_t available, size_t request) {
     return available < request ? (size_t)available : request;
 }
 
+/* A byte gutter obscures wide ASCII with NULs. Align complete neighbouring
+ * units to the hit, including hits at odd file offsets. */
+static void wide_preview(const gm_match *m, const uint8_t *data, size_t left, size_t right) {
+    size_t width;
+    if(m->morph == GM_MORPH_UTF16_LE || m->morph == GM_MORPH_UTF16_BE) width = 2;
+    else if(m->morph == GM_MORPH_UTF32_LE || m->morph == GM_MORPH_UTF32_BE) width = 4;
+    else return;
+    bool big = m->morph == GM_MORPH_UTF16_BE || m->morph == GM_MORPH_UTF32_BE;
+    size_t start = left - left % width;
+    data += left % width;
+    size_t end = start + m->length;
+    fputs("Wide text  ", stdout);
+    for(size_t i = 0; i < end + right - right % width; i += width) {
+        if(i == start) putchar('[');
+        if(i == start + 128 && end > i) {
+            fputs("...", stdout);
+            i = end - width;
+        } else {
+            uint32_t unit = 0;
+            for(size_t j = 0; j < width; ++j)
+                unit = (unit << 8) | data[i + (big ? j : width - 1 - j)];
+            putchar(unit >= 32 && unit <= 126 ? (int)unit : '.');
+        }
+        if(i + width == end) putchar(']');
+    }
+    putchar('\n');
+}
+
 /* Re-read enough complete groups to cover decoded neighbours. Never decode
  * outside the validated token, even when the encoded preview includes delimiters. */
-static bool decoded_context(const gm_evidence *in, const gm_base64_match *token) {
+static bool decoded_context(const gm_evidence *in, const gm_base64_match *token,
+                            const uint8_t *source) {
     const gm_match *m = &token->decoded;
     uint64_t start = m->offset - clip(m->offset, in->radius);
     uint64_t group = (start / 3) * 4;
@@ -83,6 +112,9 @@ static bool decoded_context(const gm_evidence *in, const gm_base64_match *token)
     uint8_t *data = malloc(n);
     if(!data) return false;
     bool ok = gm_read_at(in->stream, token->region_offset + group, data, n);
+    uint64_t relative = token->source_offset - token->region_offset - group;
+    if(relative > n || token->source_length > n - relative ||
+       (ok && memcmp(data + relative, source, (size_t)token->source_length))) ok = false;
     size_t used = 0;
     for(size_t i = 0; ok && i < n; i += 4) {
         uint8_t bytes[3];
@@ -93,7 +125,11 @@ static bool decoded_context(const gm_evidence *in, const gm_base64_match *token)
     }
     size_t end = skip + left + m->length;
     ok = ok && used >= end && !memcmp(data + skip + left, m->observed, m->length);
-    if(ok) nearby("Decoded", data + skip, left, m->length, clip(used - end, in->radius));
+    if(ok) {
+        size_t right = clip(used - end, in->radius);
+        nearby("Decoded", data + skip, left, m->length, right);
+        wide_preview(m, data + skip, left, right);
+    }
     free(data);
     return ok;
 }
@@ -123,7 +159,8 @@ bool gm_show_match(const gm_evidence *in, const gm_match *m, const gm_base64_mat
                          token->url ? "base64url" : "base64", m->offset, token->region_offset);
         putchar('\n');
         nearby(token ? "Encoded" : "Nearby", data, left, (size_t)span, right);
-        if(token) ok = decoded_context(in, token);
+        if(token) ok = decoded_context(in, token, data + left);
+        else wide_preview(m, data, left, right);
         printf("%s bytes  ", token ? "Decoded" : "Stored");
         gm_print_hex(m->observed, clip(m->length, 128));
         puts(m->length > 128 ? " ..." : "");

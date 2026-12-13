@@ -5,8 +5,6 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define GREPMORPH_VERSION "0.1.0"
-
 typedef enum {
     GM_MORPH_RAW = 0,
     GM_MORPH_UTF8,
@@ -60,8 +58,8 @@ typedef struct {
 typedef struct {
     uint64_t offset;
     size_t length;
-    const uint8_t *observed; /* Borrowed only during the sink call. */
     gm_morph morph;
+    const uint8_t *observed; /* Borrowed only during the sink call. */
 } gm_match;
 
 typedef void (*gm_match_sink)(const gm_match *match, void *context);

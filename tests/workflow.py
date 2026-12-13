@@ -72,6 +72,9 @@ class Workflow(unittest.TestCase):
             self.assertIn(f'{child:#010x}  CALL', output)
             self.assertIn(f'Unresolved call at {indirect:#010x}', output)
 
+            interior = trace('--file-offset', hex(offset + 8))
+            self.assertIn(f'No direct references discovered to {target + 8:#010x}', interior)
+            self.assertIn(f'containing object reference to {target:#010x} at {site:#010x}', interior)
             relocated = 0x650000
             runtime = trace('--runtime', hex(relocated + site - base), '--load-base', hex(relocated))
             self.assertIn(f'static VA {site:#x}', runtime)

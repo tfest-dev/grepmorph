@@ -23,7 +23,8 @@ typedef void (*gm_base64_match_sink)(const gm_base64_match *match, void *context
  * using the selected patterns. This is a view, not a generated query morph.
  *
  * Tokens consist of ASCII letters, digits, '+', '/', '='. '-' and '_' also
- * belong to token discovery, but invalidate standard tokens. All other bytes delimit tokens, including whitespace.
+ * belong to token discovery, but invalidate standard tokens. Other bytes delimit
+ * tokens, including whitespace.
  * Entire tokens must be canonical: complete groups of four, terminal padding
  * only, and zero unused bits. Invalid tokens are skipped in their entirety.
  * No valid substring is salvaged from an invalid token. Empty tokens do not
@@ -36,7 +37,7 @@ typedef void (*gm_base64_match_sink)(const gm_base64_match *match, void *context
  * input-pattern order. Source spans cover full encoding quanta, not literal
  * query bytes. base_offset labels the initial stream position without seeking.
  *
- * Concurrently changing files are not snapshots. A changed/invalid reread or
+ * Concurrently changing files are not snapshots. An invalid reread or
  * I/O failure returns a non-OK status; earlier results may be incomplete.
  * The caller owns the stream and patterns. The sink borrows each match.
  */

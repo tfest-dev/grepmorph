@@ -21,6 +21,7 @@ add_library(grepmorph_core
 )
 
 target_include_directories(grepmorph_core PUBLIC src)
+target_compile_definitions(grepmorph_core PUBLIC GREPMORPH_VERSION="${PROJECT_VERSION}")
 
 if(UNIX)
     target_compile_definitions(grepmorph_core PRIVATE
@@ -71,6 +72,8 @@ if(GREPMORPH_ENABLE_SANITIZERS AND NOT MSVC)
         target_link_options(${target} PRIVATE -fsanitize=address,undefined)
     endforeach()
 endif()
+
+install(TARGETS grepmorph RUNTIME DESTINATION bin)
 
 enable_testing()
 add_subdirectory(tests)

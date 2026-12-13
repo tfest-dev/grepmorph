@@ -48,12 +48,20 @@ gm_scan_status gm_search_reader_patterns(
     if(match_count != NULL) *match_count = 0;
     if(read == NULL || patterns == NULL || pattern_count == 0 ||
        chunk_size == 0 || match_count == NULL) return GM_SCAN_INVALID_ARGUMENT;
+    bool possible[256] = {false};
     size_t longest = 0;
     for(size_t i = 0; i < pattern_count; ++i) {
         if(patterns[i].bytes == NULL || patterns[i].length == 0 ||
            (patterns[i].comparison != GM_COMPARE_EXACT &&
             patterns[i].comparison != GM_COMPARE_HEX_TEXT)) {
             return GM_SCAN_INVALID_ARGUMENT;
+        }
+        /* Avoid dispatching every selected morph at most input positions. */
+        const uint8_t first = patterns[i].bytes[0];
+        possible[first] = true;
+        if(patterns[i].comparison == GM_COMPARE_HEX_TEXT) {
+            if(first >= 'a' && first <= 'f') possible[first - 32] = true;
+            if(first >= 'A' && first <= 'F') possible[first + 32] = true;
         }
         if(patterns[i].length > longest) longest = patterns[i].length;
     }
@@ -105,6 +113,7 @@ gm_scan_status gm_search_reader_patterns(
                                      base_offset + (consumed - (uint64_t)carry) : 0;
         if(gap) gap_spans(buffer, available, patterns, gap, spans);
         for(size_t offset = 0; offset < ready; ++offset) {
+            if(!possible[buffer[offset]]) continue;
             for(size_t i = 0; i < pattern_count; ++i) {
                 const gm_pattern *pattern = &patterns[i];
                 if(gap ? !spans[offset] :
