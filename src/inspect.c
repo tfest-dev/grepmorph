@@ -206,7 +206,7 @@ int gm_inspect(int argc, char **argv) {
         fputs("grepmorph: cannot open regular file for inspection\n", stderr);
         return 2;
     }
-    gm_stamp stamp;
+    gm_stamp stamp = {0};
     uint8_t *data = malloc((size_t)requested);
     bool ok = data && gm_stamp_file(stream, &stamp) && offset <= stamp.size;
     if(ok) {
