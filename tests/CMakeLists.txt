@@ -177,3 +177,9 @@ if(Python3_Interpreter_FOUND)
     grepmorph_acceptance(context)
     grepmorph_acceptance(presets)
 endif()
+
+if(UNIX AND Python3_Interpreter_FOUND)
+    add_test(NAME trace_driver COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/test_trace.py" "$<TARGET_FILE:grepmorph>")
+    set_tests_properties(trace_driver PROPERTIES TIMEOUT 30)
+endif()

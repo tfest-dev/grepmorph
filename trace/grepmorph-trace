@@ -1,0 +1,210 @@
+#!/usr/bin/env python3
+"""Read-only x86 PE investigation via a configured Ghidra headless installation."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+
+MAX_ADDRESS = 0xffffffff
+
+
+def address(value):
+    if not re.fullmatch(r'0[xX][a-fA-F0-9]+|[0-9]+', value):
+        raise argparse.ArgumentTypeError("expected decimal or 0x-prefixed address")
+    number = int(value, 16 if value.lower().startswith('0x') else 10)
+    if number > MAX_ADDRESS:
+        raise argparse.ArgumentTypeError("outside the 32-bit address range")
+    return number
+
+
+def arguments():
+    p = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    p.add_argument('image', type=Path)
+    p.add_argument('--backend', type=Path, required=True, help='path to support/analyzeHeadless')
+    group = p.add_mutually_exclusive_group(required=True)
+    group.add_argument('--value', help='search in the file view with grepmorph')
+    for name in ('file-offset', 'rva', 'va', 'runtime'):
+        group.add_argument('--' + name, type=address)
+    p.add_argument('--load-base', type=address)
+    p.add_argument('--grepmorph', default='grepmorph')
+    p.add_argument('--morph', help='one explicit file morph, default raw')
+    p.add_argument('--match', type=int, help='one-based result index for --value')
+    p.add_argument('--log', type=Path)
+    p.add_argument('--line', type=int, help='one-based clue line')
+    p.add_argument('--timeout', type=int, default=120, help='backend wall-clock seconds (1..600)')
+    a = p.parse_args()
+    if (a.runtime is None) != (a.load_base is None):
+        p.error('--runtime and --load-base must be supplied together')
+    if a.runtime is not None and a.runtime < a.load_base:
+        p.error('runtime address precedes module load base')
+    if (a.log is None) != (a.line is None) or a.line is not None and not 1 <= a.line <= 100000:
+        p.error('--log requires --line 1..100000 and vice versa')
+    if (a.morph is not None or a.match is not None) and a.value is None:
+        p.error('--morph and --match require --value')
+    if a.match is not None and not 1 <= a.match <= 32:
+        p.error('--match must be 1..32')
+    if not 1 <= a.timeout <= 600:
+        p.error('--timeout must be 1..600 seconds')
+    return a
+
+
+def clue(path, line):
+    if not path.is_file():
+        raise ValueError("log must be a regular file")
+    with path.open('rb') as stream:
+        for _ in range(line):
+            data = stream.readline(4097)
+            if not data or len(data) > 4096:
+                raise ValueError("log line missing or longer than 4096 bytes")
+    print(f"Clue {ascii(str(path))} line {line}  {ascii(data.rstrip().decode('utf-8', 'replace'))}")
+
+
+def snapshot(path, copy):
+    if not path.is_file():
+        raise ValueError("expected a regular executable file")
+    digest = hashlib.sha256()
+    with path.open('rb') as src, copy.open('xb') as dest:
+        before = os.fstat(src.fileno())
+        if before.st_size > 512 * 1024 * 1024:
+            raise ValueError("image exceeds the 512 MiB analysis limit")
+        remaining = before.st_size
+        while remaining:
+            block = src.read(min(1024 * 1024, remaining))
+            if not block:
+                raise ValueError("input shortened during copy")
+            dest.write(block)
+            digest.update(block)
+            remaining -= len(block)
+        if src.read(1) or os.fstat(src.fileno()).st_mtime_ns != before.st_mtime_ns:
+            raise ValueError("input changed during copy")
+    return digest.hexdigest()
+
+
+def select(a, copy):
+    if a.runtime is not None:
+        print(f"Runtime VA {a.runtime:#x}  load base {a.load_base:#x}")
+        return 'rva', a.runtime - a.load_base
+    for name, value in [('file', a.file_offset), ('rva', a.rva), ('va', a.va)]:
+        if value is not None:
+            return name, value
+    morph = a.morph or 'raw'
+    cmd = [a.grepmorph, '--json', '--limit', '33', '--morph', morph, '--', a.value, str(copy)]
+    run = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
+    if run.returncode not in (0, 1):
+        raise ValueError(f"grepmorph failed ({run.returncode}) {ascii(run.stderr[:400])}")
+    rows = [json.loads(line) for line in run.stdout.splitlines()]
+    if not rows or not all(isinstance(r, dict) and r.get('schema') == 'grepmorph.results.v1'
+                           for r in rows):
+        raise ValueError("invalid grepmorph output")
+    end = rows.pop()
+    if (end.get('type') != 'summary' or end.get('matches') != str(len(rows))
+            or end.get('exit_code') != run.returncode or end.get('complete') is not True
+            or len(rows) > 32):
+        raise ValueError("incomplete search or over 32 hits, select a file offset instead")
+    if not rows:
+        raise ValueError("search value absent")
+    for row in rows:
+        if (row.get('type') != 'match' or row.get('view') != 'file' or row.get('morph') != morph
+                or not re.fullmatch('0x[0-9a-f]{16}', str(row.get('source_offset')))):
+            raise ValueError("expected a file match, decoded coordinates cannot be mapped")
+    if a.match is None and len(rows) != 1:
+        raise ValueError("multiple hits, choose --match 1.." + str(len(rows)) + " at " +
+                         ", ".join(row['source_offset'] for row in rows))
+    index = a.match or 1
+    if index > len(rows):
+        raise ValueError("match index exceeds result count")
+    row = rows[index - 1]
+    print(f"Search {ascii(a.value)}  {ascii(morph)}  hit {index} of {len(rows)}")
+    return 'file', int(row['source_offset'], 16)
+
+
+def analyse(backend, folder, copy, kind, value, timeout):
+    scripts = folder / 'scripts'
+    scripts.mkdir()
+    script = Path(__file__).resolve().with_name('GrepmorphTrace.java')
+    shutil.copyfile(script, scripts / script.name)
+    output = folder / 'result.json'
+    cmd = [str(backend), str(folder), 'Trace', '-import', str(copy), '-scriptPath', str(scripts),
+           '-postScript', script.name, kind, str(value), str(output), '-deleteProject',
+           '-analysisTimeoutPerFile', str(timeout), '-max-cpu', '2']
+    env = dict(os.environ, XDG_CONFIG_HOME=str(folder / 'config'), XDG_CACHE_HOME=str(folder / 'cache'),
+               GHIDRA_HEADLESS_JAVA_OPTIONS=f'-Duser.home={folder} -Djava.io.tmpdir={folder}')
+    with tempfile.TemporaryFile(dir=folder) as log:
+        with subprocess.Popen(cmd, cwd=folder, env=env, stdin=subprocess.DEVNULL,
+                              stdout=log, stderr=subprocess.STDOUT, start_new_session=True) as proc:
+            try:
+                code = proc.wait(timeout=timeout)
+            except BaseException:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                raise
+        if code or not output.is_file():
+            log.seek(max(0, log.tell() - 1200))
+            raise ValueError(f"Ghidra failed (status {code}, no usable result) {ascii(log.read())}")
+    if output.stat().st_size > 512 * 1024:
+        raise ValueError("oversized backend result")
+    return json.loads(output.read_text(encoding='utf-8'))
+
+
+def report(result, digest, kind, value, size):
+    if (not isinstance(result, dict) or result.get('schema') != 'grepmorph.trace.v1'
+            or result.get('sha256') != digest or result.get('kind') != kind
+            or type(result.get('value')) is not int or result['value'] != value):
+        raise ValueError("backend identity or coordinate mismatch")
+    if result.get('status') != 'ok':
+        raise ValueError(f"analysis failed {ascii(result.get('status'))}")
+    base, va, offset, lines = (result.get(k) for k in ('base', 'va', 'file', 'lines'))
+    if (not all(type(n) is int for n in (base, va, offset))
+            or not 0 <= base <= va <= MAX_ADDRESS or not -1 <= offset < size
+            or {'file': offset, 'rva': va - base, 'va': va}[kind] != value
+            or type(result.get('limited')) is not bool or not isinstance(lines, list)
+            or not 1 <= len(lines) <= 256 or
+            not all(isinstance(s, str) and len(s) <= 240 for s in lines)):
+        raise ValueError("malformed backend mapping or evidence")
+    source = f'{offset:#x}' if offset >= 0 else 'no backing file byte'
+    print(f"File offset {source}  RVA {va-base:#x}  static VA {va:#x}  image base {base:#x}")
+    for text in lines:
+        print(''.join(c if ' ' <= c <= '~' else '?' for c in text))
+    if result['limited']:
+        print("Result limit reached. Evidence is partial.")
+    print("Static analysis only. Indirect calls and uncertain boundaries remain unresolved.")
+
+
+def main():
+    a = arguments()
+    if os.name != 'posix':
+        raise ValueError("the optional headless driver requires a POSIX host")
+    backend = a.backend.resolve()
+    if not backend.is_file() or not os.access(backend, os.X_OK):
+        raise ValueError("missing or non-executable Ghidra backend")
+    if a.log:
+        clue(a.log, a.line)
+    with tempfile.TemporaryDirectory(prefix='gm-trace-') as tmp:
+        folder = Path(tmp).resolve()
+        copy = folder / 'input.exe'
+        digest = snapshot(a.image, copy)
+        print(f"Image {ascii(str(a.image))}  SHA-256 {digest}")
+        kind, value = select(a, copy)
+        size = copy.stat().st_size
+        if kind == 'file' and value >= size:
+            raise ValueError("file offset outside input")
+        result = analyse(backend, folder, copy, kind, value, a.timeout)
+        report(result, digest, kind, value, size)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except subprocess.TimeoutExpired as error:
+        sys.exit(f"grepmorph-trace: timeout after {error.timeout}s")
+    except (OSError, ValueError, RecursionError) as error:
+        sys.exit(f"grepmorph-trace: {error}")
